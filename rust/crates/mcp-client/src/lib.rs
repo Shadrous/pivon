@@ -155,11 +155,6 @@ impl McpClient {
         Self::new_with_trust_tier(Arc::new(transport), server_name, trust_tier).await
     }
 
-    /// Return the trust tier assigned to this client.
-    pub fn trust_tier(&self) -> McpTrustTier {
-        self.trust_tier
-    }
-
     /// List all tools exposed by the MCP server, following `nextCursor` pagination
     /// up to a bounded page limit while guarding against duplicate cursors.
     pub async fn list_tools(&self) -> Result<Vec<McpToolInfo>> {

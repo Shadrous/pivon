@@ -322,11 +322,6 @@ impl InferenceEngine {
         prepared
     }
 
-    /// Send a single-shot chat completion request.
-    pub async fn chat(&self, messages: &[ChatMessage]) -> Result<String> {
-        self.chat_with_options(messages, false).await
-    }
-
     /// Send a single-shot background maintenance completion request (e.g. Dreamer Pass 3).
     ///
     /// Never resets inactivity (`record_activity`), never wakes a sleeping managed server,
@@ -346,53 +341,31 @@ impl InferenceEngine {
         {
             anyhow::bail!("managed inference server is not ready for background chat");
         }
-        self.chat_with_options(&messages, true).await
+        self.send_background(&messages).await
     }
 
-    async fn chat_with_options(
-        &self,
-        messages: &[ChatMessage],
-        background: bool,
-    ) -> Result<String> {
+    async fn send_background(&self, messages: &[ChatMessage]) -> Result<String> {
         self.config.validate_offline_endpoints()?;
-        let _guard = if background {
-            GenerationGuard::new_background().await?
-        } else {
-            GenerationGuard::new().await?
-        };
+        let _guard = GenerationGuard::new_background().await?;
         let url = format!(
             "http://{}/v1/chat/completions",
             format_host_port(&self.config.server_host, self.config.server_port)
         );
 
         let prepared_messages = self.prepare_messages(messages);
-        let chat_template_kwargs = if background {
-            self.config.internal_task_template_kwargs()
-        } else {
-            self.config.chat_template_kwargs()
-        };
-        let num_loops = if background {
-            None
-        } else {
-            match self.config.effective_num_loops() {
-                n if n > 1 => Some(n),
-                _ => None,
-            }
-        };
 
         let req_body = ChatCompletionRequest {
             model: &self.config.model_file,
             messages: &prepared_messages,
             extra: self.config.generation_request_fields(),
             max_tokens: self.config.effective_max_tokens(),
-            chat_template_kwargs,
+            chat_template_kwargs: self.config.internal_task_template_kwargs(),
             stream: false,
             stream_options: None,
             tools: None,
             tool_choice: None,
-            num_loops,
-            cache_prompt: (background && self.config.engine.kind.is_llama_server())
-                .then_some(false),
+            num_loops: None,
+            cache_prompt: self.config.engine.kind.is_llama_server().then_some(false),
         };
 
         let diagnostic = runtime_diagnostic()?;
@@ -400,7 +373,7 @@ impl InferenceEngine {
             diagnostic.as_deref(),
             &req_body,
             self.config.context_tokens(),
-            !background && !self.config.disable_thinking,
+            false,
             1,
         )?;
 
@@ -456,24 +429,16 @@ impl InferenceEngine {
             }
         };
 
-        let mut content = parsed
+        let content = parsed
             .choices
             .into_iter()
             .next()
             .and_then(|c| c.message.content)
             .unwrap_or_default();
-
-        if background || self.config.disable_thinking {
-            content = strip_thought_tags(&content);
-        }
-
-        if !background {
-            ProcessRegistry::global().record_activity();
-        }
         if let Some(diagnostic) = &diagnostic {
             diagnostic.record_phase(DiagnosticPhase::RequestComplete)?;
         }
-        Ok(content)
+        Ok(strip_thought_tags(&content))
     }
 }
 

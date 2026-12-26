@@ -454,11 +454,11 @@ fn sha256_bytes(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-fn is_valid_sha256_hex(s: &str) -> bool {
+pub fn is_valid_sha256_hex(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-pub(crate) fn current_target_triple() -> &'static str {
+pub fn current_target_triple() -> &'static str {
     #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
     {
         "aarch64-apple-darwin"

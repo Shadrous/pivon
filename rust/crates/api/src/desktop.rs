@@ -62,24 +62,6 @@ pub async fn status_overview() -> StatusOverview {
     }
 }
 
-/// Outcome of a sleep/wake toggle.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SleepToggle {
-    pub elapsed_ms: u64,
-    pub sleeping: bool,
-}
-
-impl SleepToggle {
-    /// User-facing summary; shutdown time is not a VRAM-release claim.
-    pub fn message(&self) -> String {
-        if self.sleeping {
-            format!("Model unloaded in {} ms", self.elapsed_ms)
-        } else {
-            format!("Model resumed in {} ms", self.elapsed_ms)
-        }
-    }
-}
-
 fn has_configured_mcp_servers(config: &PivonConfig) -> bool {
     // External (user-configured) MCP servers.
     let path = pivon_core::mcp::configured_mcp_path(config);
@@ -228,11 +210,10 @@ pub async fn load_model() -> Result<()> {
     .await
 }
 
-/// Unload the model when awake, load it when sleeping, then report the
-/// observed state.
-pub async fn toggle_sleep() -> Result<SleepToggle> {
+/// Unload the model when awake, load it when sleeping.
+pub async fn toggle_sleep() -> Result<()> {
     use pivon_core::process::{LifecycleState, ProcessRegistry};
-    let elapsed_ms = match ProcessRegistry::global().lifecycle_state() {
+    match ProcessRegistry::global().lifecycle_state() {
         LifecycleState::Ready => crate::system::trigger_sleep().await?,
         LifecycleState::Failed | LifecycleState::Unloaded => {
             run_with_onnx_preload(crate::system::trigger_wake()).await?
@@ -241,10 +222,7 @@ pub async fn toggle_sleep() -> Result<SleepToggle> {
             bail!("A model transition is already in progress")
         }
     };
-    Ok(SleepToggle {
-        elapsed_ms,
-        sleeping: status_overview().await.is_sleeping,
-    })
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -583,7 +561,8 @@ pub fn scan_models() -> Result<Vec<String>> {
 
 /// Start optional managed search in the background. Local chat never waits on it.
 pub async fn start_managed_search() {
-    let status = pivon_core::searxng::start_managed_searxng(&crate::settings::get_config()).await;
+    let status =
+        pivon_core::searxng::reconcile_managed_searxng(&crate::settings::get_config()).await;
     if status.state.as_str() == "failed" {
         tracing::warn!(detail = ?status.detail, "managed SearXNG did not start");
     }

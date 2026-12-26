@@ -2360,7 +2360,8 @@ impl AppState {
         .detach();
     }
 
-    fn skill_key(skill: &SkillManifest) -> String {
+    /// Identifies a skill by its install path, or by name before it has one.
+    pub fn skill_key(skill: &SkillManifest) -> String {
         skill
             .install_path
             .as_ref()

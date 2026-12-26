@@ -180,8 +180,8 @@ pub struct MemoryUpdate {
     pub text: String,
 }
 
-/// Additive migration for databases created before explicit memory existed.
-pub(super) fn migrate(conn: &Connection) -> Result<()> {
+/// Create the explicit memory tables.
+pub(super) fn create_tables(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "PRAGMA secure_delete = ON;
          CREATE TABLE IF NOT EXISTS explicit_memories (

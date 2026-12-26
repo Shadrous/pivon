@@ -1,6 +1,5 @@
 use crate::attachments::{MessageAttachment, ModelInput};
 use crate::context::budget::ContextBudget;
-use crate::context::injected_memory::InjectedMemory;
 use crate::context::token_counter::TokenCounter;
 use crate::engine::{ChatMessage, MessageMedia, MessageRole, ToolCall};
 use anyhow::Result;
@@ -53,10 +52,8 @@ pub struct ContextAccounting {
     pub skills_tokens: usize,
     pub convo_tokens: usize,
     pub summary_tokens: usize,
-    pub injected_tokens: usize,
     pub explicit_memory_tokens: usize,
     pub explicit_memory_records: usize,
-    pub injected_memory_chunks: usize,
     pub included_history_messages: usize,
     /// Original estimate retained for calibration against the local tokenizer.
     pub estimated_input_tokens: usize,
@@ -132,11 +129,7 @@ impl ContextAccounting {
         // The model-independent conversation prefix / suffix estimate.
         // Keep it visible instead of hiding it in system.
         let framing_tokens = 2;
-        let system_tokens = system_message_tokens.saturating_sub(
-            semantic
-                .summary_tokens
-                .saturating_add(semantic.injected_tokens),
-        );
+        let system_tokens = system_message_tokens.saturating_sub(semantic.summary_tokens);
         let explicit_memory_records = if explicit_memory_present {
             semantic.explicit_memory_records
         } else {
@@ -144,7 +137,6 @@ impl ContextAccounting {
         };
         let assembled_tokens = system_tokens
             + semantic.summary_tokens
-            + semantic.injected_tokens
             + tool_schema_tokens
             + skills_tokens
             + convo_tokens
@@ -161,10 +153,8 @@ impl ContextAccounting {
             skills_tokens,
             convo_tokens,
             summary_tokens: semantic.summary_tokens,
-            injected_tokens: semantic.injected_tokens,
             explicit_memory_tokens,
             explicit_memory_records,
-            injected_memory_chunks: semantic.injected_memory_chunks,
             included_history_messages,
             estimated_input_tokens: assembled_tokens,
             tokenized_input_tokens: None,
@@ -197,7 +187,6 @@ pub struct SlidingWindow;
 
 pub(crate) struct AssemblyInput<'a> {
     pub(crate) system_prompt: &'a str,
-    pub(crate) injected_memory: &'a InjectedMemory,
     pub(crate) summaries: &'a [SummaryRecord],
     pub(crate) branch_messages: &'a [MessageRecord],
     pub(crate) budget: &'a ContextBudget,
@@ -244,7 +233,6 @@ impl SlidingWindow {
     ) -> Result<AssembledContext> {
         let AssemblyInput {
             system_prompt,
-            injected_memory,
             summaries,
             branch_messages,
             budget,
@@ -260,13 +248,8 @@ impl SlidingWindow {
         budget.validate_explicit_memory_token_cap()?;
         let mut final_messages = Vec::new();
 
-        // 1. System Prompt + Injected Knowledge
+        // 1. System Prompt
         let mut combined_system_text = system_prompt.to_string();
-
-        if let Some(injected_block) = injected_memory.render_prompt_block() {
-            combined_system_text.push_str("\n\n");
-            combined_system_text.push_str(&injected_block);
-        }
 
         // 2. Attach Level 2 or latest Level 1 Hierarchical Summaries
         let summary_text = Self::format_summary_block(summaries).map(|summary| {
@@ -286,7 +269,6 @@ impl SlidingWindow {
             .as_ref()
             .map(|text| token_counter.estimate_text(text))
             .unwrap_or_default();
-        let injected_tokens = injected_memory.token_count(token_counter);
         let tool_schema_tokens = token_counter.estimate_tools(tools_schema);
 
         // Fold >=3 read-only tool-call bursts in older exchanges *before*
@@ -367,7 +349,6 @@ impl SlidingWindow {
             window_overhead_tokens,
             tool_schema_tokens,
             0, // Summary tokens are already part of combined system_msg
-            0, // Injected tokens are already part of combined system_msg
         );
 
         // 4. Select protocol-complete history units backward from the latest
@@ -516,10 +497,8 @@ impl SlidingWindow {
 
         let semantic_accounting = ContextAccounting {
             summary_tokens,
-            injected_tokens,
             explicit_memory_tokens,
             explicit_memory_records,
-            injected_memory_chunks: injected_memory.len(),
             ..ContextAccounting::default()
         };
         let accounting = ContextAccounting::for_request(

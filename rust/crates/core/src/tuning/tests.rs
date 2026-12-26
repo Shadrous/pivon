@@ -181,18 +181,6 @@ fn recommended_context_scales_with_budget_and_trained_limit() {
 }
 
 #[test]
-fn configs_saved_with_the_old_four_bit_choice_still_load() {
-    #[derive(serde::Deserialize)]
-    struct Holder {
-        kv: KvCacheType,
-    }
-    let old: Holder = toml::from_str("kv = \"q4_0\"").unwrap();
-    assert_eq!(old.kv, KvCacheType::Q8Q4);
-    let new: Holder = toml::from_str("kv = \"q8_q4\"").unwrap();
-    assert_eq!(new.kv, KvCacheType::Q8Q4);
-}
-
-#[test]
 fn mixture_of_experts_keeps_expert_weights_in_system_memory() {
     let plan = plan(&moe(), &rtx3060(), Some(&caps(true)), &prefs());
     assert_eq!(plan.strategy, Strategy::ExpertsInRam);

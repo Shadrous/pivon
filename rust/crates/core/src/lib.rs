@@ -38,8 +38,7 @@ pub mod windows;
 
 pub use context::{
     AssembledContext, ContextAccounting, ContextBudget, ContextManager, ContextStats,
-    HierarchicalSummarizer, InjectedChunk, InjectedMemory, SessionContext, SlidingWindow,
-    TokenCounter,
+    HierarchicalSummarizer, SessionContext, SlidingWindow, TokenCounter,
 };
 pub use engine::{
     ChatMessage, FunctionCall, InferenceEngine, MessageRole, StreamChunkEvent, ToolCall,

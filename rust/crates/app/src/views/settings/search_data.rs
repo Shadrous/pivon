@@ -324,6 +324,7 @@ impl SettingsView {
         let rows = [
             danger("wipe-vectors", "Clear the vector cache", "Deletes cached vector index files without touching knowledge documents. Indexes then need a rebuild.", "Clear cache"),
             danger("reset-trust", "Reset ranking scores", "Restores ranking scores to the curated defaults. Your domain preferences stay.", "Reset scores"),
+            danger("clear-journal", "Clear the usage journal", "Deletes the recorded tool, error and timing counts. New requests are still recorded while the journal is on.", "Clear journal"),
             danger("wipe-chats", "Delete all conversations", "Deletes every conversation, message and summary. Global and project memories stay.", "Delete all"),
         ];
         let mut zone = card(cx).child(strong("Clean up"));
@@ -338,6 +339,12 @@ impl SettingsView {
                             "Could not clear the cache",
                             pivon_api::export::wipe_vector_cache,
                             |n, cx| state::notify(cx, format!("Cleared {n} vector cache file(s).")),
+                        ),
+                        "clear-journal" => state::run_or_toast(
+                            cx,
+                            "Could not clear the usage journal",
+                            pivon_api::export::clear_usage_journal,
+                            |_, cx| state::notify(cx, "Cleared the usage journal."),
                         ),
                         "reset-trust" => state::run_or_toast(
                             cx,

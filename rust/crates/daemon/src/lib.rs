@@ -151,11 +151,6 @@ impl PivonDaemon {
         self.task_scheduler.clone()
     }
 
-    /// Access the idle memory `Dreamer`.
-    pub fn dreamer(&self) -> Arc<Dreamer> {
-        self.dreamer.clone()
-    }
-
     /// Update the live configuration observed by the `Dreamer` without restart.
     pub fn update_dreamer_config(&self, config: PivonConfig) {
         self.dreamer.set_config(config);

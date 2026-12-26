@@ -766,7 +766,6 @@ impl Root {
             ("Conversation", stats.convo_tokens),
             ("Summaries", stats.summary_tokens),
             ("Memories", stats.explicit_memory_tokens),
-            ("Retrieved knowledge", stats.injected_tokens),
         ];
         let room: Vec<(&str, usize)> = vec![
             ("Kept free for thinking and the reply", reserve),

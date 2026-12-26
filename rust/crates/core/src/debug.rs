@@ -33,10 +33,6 @@ impl DebugSnapshot {
         self.stream_id
     }
 
-    pub fn generation(&self) -> u64 {
-        self.generation
-    }
-
     pub fn messages(&self) -> &[Value] {
         &self.messages
     }

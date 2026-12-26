@@ -303,6 +303,11 @@ pub fn reset_trust_scores() -> Result<usize> {
     store.reset_trust_scores_to_curated()
 }
 
+/// Delete every record and count in the usage journal.
+pub fn clear_usage_journal() -> Result<()> {
+    crate::chat::open_usage_journal(&crate::settings::get_config())?.clear()
+}
+
 /// Clear all conversation history (sessions, messages, summaries).
 pub fn clear_all_conversations() -> Result<()> {
     let runtime = crate::chat::get_runtime_services()?;

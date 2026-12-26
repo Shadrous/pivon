@@ -119,25 +119,6 @@ impl MetadataStore {
         Ok(md)
     }
 
-    /// Export a single conversation session as JSON.
-    pub fn export_session_json(&self, session_id: &str) -> Result<String> {
-        let session = self
-            .get_session(session_id)?
-            .ok_or_else(|| anyhow::anyhow!("Session '{}' not found", session_id))?;
-
-        let messages = self.get_branch_messages(session_id, None)?;
-        let summaries = self.get_summaries(session_id, None)?;
-
-        let payload = serde_json::json!({
-            "session": session,
-            "messages": messages,
-            "summaries": summaries,
-            "exported_at": Self::now_secs(),
-        });
-
-        serde_json::to_string_pretty(&payload).context("Failed to serialize session export JSON")
-    }
-
     /// Clear all conversation sessions, messages, and summaries.
     pub fn clear_session_history(&self) -> Result<()> {
         let mut conn = self.conn()?;

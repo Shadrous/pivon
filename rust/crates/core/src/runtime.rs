@@ -218,7 +218,9 @@ impl RuntimeServices {
         });
         let query_embedder: pivon_tools::recall_history::QueryEmbedderFn =
             Arc::new(|query: &str| {
-                crate::minilm::active_embedder().and_then(|e| e.embed_text_sync(query).ok())
+                crate::minilm::active_embedder()
+                    .and_then(|e| e.embed_text_sync(query).ok())
+                    .map(|v| (v, pivon_memory::ONNX_MINILM_MODEL_NAME.to_string()))
             });
         let effective_policy = match path_policy_override {
             Some(override_policy) => override_policy,

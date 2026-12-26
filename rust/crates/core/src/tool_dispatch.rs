@@ -96,11 +96,6 @@ impl ToolDispatcher {
         }
     }
 
-    /// Return the policy currently applied by this dispatcher.
-    pub fn policy(&self) -> ToolExecutionPolicy {
-        self.policy.clone()
-    }
-
     /// Register a single tool with the dispatcher.
     pub fn register(&mut self, tool: Arc<dyn Tool>) {
         info!("Registering tool '{}' into dispatcher", tool.name());

@@ -14,8 +14,10 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 /// Optional query embedder callback (backed by the shared in-process ONNX MiniLM
-/// embedder when available; lexical FTS5 still works when `None`).
-pub type QueryEmbedderFn = Arc<dyn Fn(&str) -> Option<Vec<f32>> + Send + Sync>;
+/// embedder when available; lexical FTS5 still works when `None`). Returns the
+/// vector with the name of the model that made it, so stored vectors of another
+/// model are never compared.
+pub type QueryEmbedderFn = Arc<dyn Fn(&str) -> Option<(Vec<f32>, String)> + Send + Sync>;
 
 const RECALL_HISTORY_DESCRIPTION: &str = "Search earlier turns of this conversation, including compacted ones, by keyword, exact ID or meaning. Returns excerpts with turn numbers; higher turns are newer and supersede earlier ones.";
 
@@ -46,7 +48,6 @@ pub struct RecallHistoryTool {
     store: MetadataStore,
     scope: Option<ResultScopeHandle>,
     embedder: Option<QueryEmbedderFn>,
-    embedding_model_id: Option<String>,
 }
 
 impl RecallHistoryTool {
@@ -59,17 +60,11 @@ impl RecallHistoryTool {
             store,
             scope,
             embedder,
-            embedding_model_id: None,
         }
-    }
-
-    pub fn with_embedding_model_id(mut self, model_id: Option<String>) -> Self {
-        self.embedding_model_id = model_id;
-        self
     }
 }
 
-fn format_timestamp(unix_secs: u64) -> String {
+pub fn format_utc(unix_secs: u64) -> String {
     DateTime::<Utc>::from_timestamp(unix_secs as i64, 0)
         .map(|dt| dt.format("%Y-%m-%d %H:%M UTC").to_string())
         .unwrap_or_else(|| format!("ts:{unix_secs}"))
@@ -118,7 +113,7 @@ impl Tool for RecallHistoryTool {
             anyhow::bail!("recall_history is unavailable without an active conversation lineage.");
         };
 
-        let query_vec = self.embedder.as_ref().and_then(|f| f(query));
+        let (query_vec, query_model) = self.embedder.as_ref().and_then(|f| f(query)).unzip();
         let mut hits = self.store.search_episodic_history_excluding_with_model(
             &scope.session_id,
             scope.leaf_message_id.as_deref(),
@@ -126,7 +121,7 @@ impl Tool for RecallHistoryTool {
             query_vec.as_deref(),
             limit,
             scope.current_user_message_id.as_deref(),
-            self.embedding_model_id.as_deref(),
+            query_model.as_deref(),
         )?;
 
         if hits.is_empty() {
@@ -149,7 +144,7 @@ impl Tool for RecallHistoryTool {
         let mut sources = Vec::with_capacity(hits.len());
 
         for (i, hit) in hits.iter().enumerate() {
-            let ts = format_timestamp(hit.created_at);
+            let ts = format_utc(hit.created_at);
             let mode = match (hit.matched_lexical, hit.matched_semantic) {
                 (true, true) => "lexical+semantic",
                 (true, false) => "lexical",
@@ -340,5 +335,38 @@ mod tests {
             "expected LATEST marker on newest turn: {}",
             res.output
         );
+    }
+
+    #[tokio::test]
+    async fn recall_history_ignores_vectors_from_another_embedding_model() {
+        let store = MetadataStore::open_in_memory().unwrap();
+        store
+            .create_session("s1", None, "Model Check", None)
+            .unwrap();
+        add_msg(
+            &store,
+            "s1",
+            "m1",
+            None,
+            "user",
+            "The garden gate is green.",
+        );
+        let turn = store.get_session_messages("s1").unwrap().remove(0);
+        store
+            .index_episodic_turn(&turn, Some((&[1.0, 0.0], "model-a")))
+            .unwrap();
+
+        let recall = |model: &'static str| {
+            let embedder: QueryEmbedderFn =
+                Arc::new(move |_| Some((vec![1.0, 0.0], model.to_string())));
+            let scope = ResultScopeHandle::new("s1", Some("m1".to_string()));
+            RecallHistoryTool::new(store.clone(), Some(scope), Some(embedder))
+        };
+        // No word overlap with the stored turn, so only its vector can match.
+        let query = json!({"query": "zebra"});
+        let same = recall("model-a").execute_result(query.clone()).await;
+        assert_eq!(same.unwrap().sources.len(), 1);
+        let other = recall("model-b").execute_result(query).await;
+        assert!(other.unwrap().sources.is_empty());
     }
 }

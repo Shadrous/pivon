@@ -326,7 +326,7 @@ fn dedup_and_cluster_candidates(
             let text_j = candidates[j].text.as_deref().unwrap_or_default().trim();
             let text_match = !text_j.is_empty() && text_i.eq_ignore_ascii_case(text_j);
             let vec_sim = match (&cand_vecs[i], &cand_vecs[j]) {
-                (Some(a), Some(b)) => cosine_sim(a, b),
+                (Some(a), Some(b)) => pivon_memory::metadata::episodic::cosine_similarity(a, b),
                 _ => 0.0,
             };
             if (text_match || vec_sim >= DUPLICATE_COSINE_THRESHOLD)
@@ -361,7 +361,7 @@ fn dedup_and_cluster_candidates(
                 1.0
             } else {
                 match (&cand_vecs[i], &conf_vecs[k]) {
-                    (Some(a), Some(b)) => cosine_sim(a, b),
+                    (Some(a), Some(b)) => pivon_memory::metadata::episodic::cosine_similarity(a, b),
                     _ => 0.0,
                 }
             };
@@ -436,24 +436,6 @@ impl Dreamer {
             }
         }
         reconciled
-    }
-}
-
-fn cosine_sim(a: &[f32], b: &[f32]) -> f32 {
-    if a.len() != b.len() || a.is_empty() {
-        return 0.0;
-    }
-    let (mut dot, mut na, mut nb) = (0.0f32, 0.0f32, 0.0f32);
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        dot += x * y;
-        na += x * x;
-        nb += y * y;
-    }
-    let denom = na.sqrt() * nb.sqrt();
-    if denom > 1e-9 {
-        dot / denom
-    } else {
-        0.0
     }
 }
 

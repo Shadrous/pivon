@@ -31,8 +31,7 @@ pub enum KvCacheType {
     /// what the model attends to and lose much more at 4 bits than values do
     /// (KL divergence 0.033 for 4-bit keys against about 0.005 for 8-bit keys
     /// with 4-bit values in llama.cpp measurements), so keys stay at 8 bits.
-    /// Configs saved with the earlier all-4-bit choice (`q4_0`) read as this.
-    #[serde(rename = "q8_q4", alias = "q4_0")]
+    #[serde(rename = "q8_q4")]
     Q8Q4,
 }
 

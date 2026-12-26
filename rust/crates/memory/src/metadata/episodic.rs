@@ -51,7 +51,8 @@ fn decode_f32_le(bytes: &[u8]) -> Option<Vec<f32>> {
     Some(out)
 }
 
-fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
+/// Cosine similarity, or 0 when the vectors are empty or differ in length.
+pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
     if a.len() != b.len() || a.is_empty() {
         return 0.0;
     }
@@ -1959,15 +1960,16 @@ mod tests {
 
         assert!(store.forget_message("msg_secret_123456").unwrap());
 
-        let export_json = store.export_session_json("s1").unwrap();
+        let stored =
+            serde_json::to_string(&store.get_branch_messages("s1", None).unwrap()).unwrap();
         let export_md = store.export_session_markdown("s1").unwrap();
         assert!(
-            !export_json.contains("TOPSECRET_PAYLOAD_77"),
-            "JSON export leaked forgotten payload: {export_json}"
+            !stored.contains("TOPSECRET_PAYLOAD_77"),
+            "stored messages leaked forgotten payload: {stored}"
         );
         assert!(
-            !export_json.contains("sha256_secret_blob"),
-            "JSON export leaked forgotten attachment: {export_json}"
+            !stored.contains("sha256_secret_blob"),
+            "stored messages leaked forgotten attachment: {stored}"
         );
         assert!(
             !export_md.contains("TOPSECRET_PAYLOAD_77"),

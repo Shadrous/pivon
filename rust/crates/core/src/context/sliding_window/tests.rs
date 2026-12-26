@@ -121,7 +121,6 @@ fn old_attachments_go_before_old_text() {
     let assemble = |context: usize, input: &ModelInput| {
         SlidingWindow::assemble_with_explicit_memories(AssemblyInput {
             system_prompt: "system",
-            injected_memory: &InjectedMemory::new(),
             summaries: &[],
             branch_messages: &history,
             budget: &ContextBudget::new(context, 1024),
@@ -170,66 +169,9 @@ fn old_attachments_go_before_old_text() {
 }
 
 #[test]
-fn grounding_is_reserved_before_filling_history() {
-    let budget = ContextBudget::new(2048, 512);
-    let counter = TokenCounter::new("127.0.0.1", 1);
-    let mut injected = InjectedMemory::new();
-    injected.add(crate::context::injected_memory::InjectedChunk {
-        id: "fixture".into(),
-        source_path: "fixture.md".into(),
-        content: "grounding reference ".repeat(120),
-        score: 1.0,
-        pinned: false,
-    });
-    let history: Vec<_> = (0..40)
-        .map(|i| MessageRecord {
-            id: format!("m{i}"),
-            session_id: "fixture".into(),
-            parent_message_id: None,
-            role: "user".into(),
-            content: Some("history word ".repeat(20)),
-            tool_calls_json: None,
-            sources_json: None,
-            attachments_json: None,
-            tool_outcome: None,
-            scrubbed: false,
-            tool_call_id: None,
-            name: None,
-            token_count: 0,
-            created_at: i,
-        })
-        .collect();
-    let assembled = SlidingWindow::assemble_with_explicit_memories(AssemblyInput {
-        system_prompt: "system",
-        injected_memory: &injected,
-        summaries: &[],
-        branch_messages: &history,
-        budget: &budget,
-        token_counter: &counter,
-        tools_schema: None,
-        session_id: "",
-        project_root: None,
-        explicit_memories: &[],
-        model_input: &ModelInput::default(),
-        earlier_plan: &HistoryPlan::default(),
-    })
-    .unwrap();
-    assert!(assembled.accounting.injected_tokens > 0);
-    assert!(assembled.accounting.included_history_messages > 0);
-    assert!(
-        assembled.total_tokens + budget.generation_reserve <= budget.total_context,
-        "request {} + reserve {} exceeds {}",
-        assembled.total_tokens,
-        budget.generation_reserve,
-        budget.total_context
-    );
-}
-
-#[test]
 fn test_sliding_window_assembly_and_budget_respect() {
     let budget = ContextBudget::new(4096, 1024);
     let token_counter = TokenCounter::new("127.0.0.1", 8080);
-    let injected_memory = InjectedMemory::new();
     let summaries = Vec::new();
 
     // Create 20 conversation messages
@@ -266,7 +208,6 @@ fn test_sliding_window_assembly_and_budget_respect() {
 
     let assembled = SlidingWindow::assemble_with_explicit_memories(AssemblyInput {
         system_prompt: "System instructions",
-        injected_memory: &injected_memory,
         summaries: &summaries,
         branch_messages: &messages,
         budget: &budget,
@@ -329,7 +270,6 @@ fn large_tool_group_is_omitted_as_a_whole_and_latest_prompt_is_retained() {
 
     let assembled = SlidingWindow::assemble_with_explicit_memories(AssemblyInput {
         system_prompt: "system",
-        injected_memory: &InjectedMemory::new(),
         summaries: &[],
         branch_messages: &history,
         budget: &budget,
@@ -385,7 +325,6 @@ fn fitting_multi_call_group_keeps_envelope_and_all_results() {
 
     let assembled = SlidingWindow::assemble_with_explicit_memories(AssemblyInput {
         system_prompt: "system",
-        injected_memory: &InjectedMemory::new(),
         summaries: &[],
         branch_messages: &history,
         budget: &budget,
@@ -428,7 +367,6 @@ fn oversized_latest_prompt_returns_capacity_error_instead_of_system_only_request
 
     let error = SlidingWindow::assemble_with_explicit_memories(AssemblyInput {
         system_prompt: "system",
-        injected_memory: &InjectedMemory::new(),
         summaries: &[],
         branch_messages: &history,
         budget: &budget,
@@ -559,7 +497,6 @@ fn incremental_compaction_skips_covered_prefix_and_clears_needs_compaction() {
 
     let first = SlidingWindow::assemble_with_explicit_memories(AssemblyInput {
         system_prompt: "system",
-        injected_memory: &InjectedMemory::new(),
         summaries: &[],
         branch_messages: &history,
         budget: &budget,
@@ -585,7 +522,6 @@ fn incremental_compaction_skips_covered_prefix_and_clears_needs_compaction() {
     )];
     let second = SlidingWindow::assemble_with_explicit_memories(AssemblyInput {
         system_prompt: "system",
-        injected_memory: &InjectedMemory::new(),
         summaries: &covered,
         branch_messages: &history,
         budget: &budget,
@@ -645,7 +581,6 @@ fn branch_isolation_l1_summary_on_branch_a_does_not_suppress_branch_b_compaction
 
     let assembled = SlidingWindow::assemble_with_explicit_memories(AssemblyInput {
         system_prompt: "system",
-        injected_memory: &InjectedMemory::new(),
         summaries: &branch_a_summary,
         branch_messages: &branch_b,
         budget: &budget,
@@ -694,7 +629,6 @@ fn a_result_too_large_for_the_window_becomes_a_pointer_not_a_missing_call() {
     ];
     let assembled = SlidingWindow::assemble_with_explicit_memories(AssemblyInput {
         system_prompt: "system",
-        injected_memory: &InjectedMemory::new(),
         summaries: &[],
         branch_messages: &history,
         budget: &budget,
@@ -767,7 +701,6 @@ fn results_after_each_step(steps: usize, lines: usize) -> Vec<Vec<String>> {
             ));
             let assembled = SlidingWindow::assemble_with_explicit_memories(AssemblyInput {
                 system_prompt: "system",
-                injected_memory: &InjectedMemory::new(),
                 summaries: &[],
                 branch_messages: &history,
                 budget: &budget,
@@ -880,7 +813,6 @@ fn a_batch_too_large_for_the_window_shows_the_results_that_fit() {
     let shown = |history: &[MessageRecord]| -> Vec<bool> {
         let assembled = SlidingWindow::assemble_with_explicit_memories(AssemblyInput {
             system_prompt: "system",
-            injected_memory: &InjectedMemory::new(),
             summaries: &[],
             branch_messages: history,
             budget: &budget,
@@ -951,7 +883,6 @@ fn plan_step(
     budget.total_context -= headroom;
     SlidingWindow::assemble_with_explicit_memories(AssemblyInput {
         system_prompt: "system",
-        injected_memory: &InjectedMemory::new(),
         summaries: &[],
         branch_messages: history,
         budget: &budget,

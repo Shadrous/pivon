@@ -64,13 +64,8 @@ impl ContextBudget {
         system_tokens: usize,
         tool_tokens: usize,
         summary_tokens: usize,
-        injected_tokens: usize,
     ) -> usize {
-        let overhead = self.generation_reserve
-            + system_tokens
-            + tool_tokens
-            + summary_tokens
-            + injected_tokens;
+        let overhead = self.generation_reserve + system_tokens + tool_tokens + summary_tokens;
         self.total_context.saturating_sub(overhead)
     }
 }
@@ -86,11 +81,11 @@ mod tests {
         assert_eq!(budget.generation_reserve, 4096);
         assert_eq!(budget.explicit_memory_token_cap, 512);
 
-        // System = 200, Tools = 300, Summary = 400, Injected = 500
-        // Overhead = 4096 + 200 + 300 + 400 + 500 = 5496
-        // Working window = 16384 - 5496 = 10888
-        let window = budget.working_window_budget(200, 300, 400, 500);
-        assert_eq!(window, 10888);
+        // System = 200, Tools = 300, Summary = 400
+        // Overhead = 4096 + 200 + 300 + 400 = 4996
+        // Working window = 16384 - 4996 = 11388
+        let window = budget.working_window_budget(200, 300, 400);
+        assert_eq!(window, 11388);
     }
 
     #[test]

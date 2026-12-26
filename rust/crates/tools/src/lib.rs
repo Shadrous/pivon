@@ -403,8 +403,6 @@ pub struct NativeToolContext {
     pub result_scope: Option<read_result::ResultScopeHandle>,
     pub approved_batch_plans: Option<file_batch::ApprovedBatchPlanHandle>,
     pub query_embedder: Option<recall_history::QueryEmbedderFn>,
-    pub embedding_model_id: Option<String>,
-    pub session_id: Option<String>,
     pub weekday_rules: Option<Arc<extras::WeekdayRules>>,
 }
 
@@ -425,8 +423,6 @@ impl NativeToolContext {
             result_scope: None,
             approved_batch_plans: None,
             query_embedder: None,
-            embedding_model_id: None,
-            session_id: None,
             weekday_rules: None,
         }
     }
@@ -462,16 +458,6 @@ impl NativeToolContext {
         query_embedder: Option<recall_history::QueryEmbedderFn>,
     ) -> Self {
         self.query_embedder = query_embedder;
-        self
-    }
-
-    pub fn with_embedding_model_id(mut self, model_id: Option<String>) -> Self {
-        self.embedding_model_id = model_id;
-        self
-    }
-
-    pub fn with_session_id(mut self, session_id: Option<String>) -> Self {
-        self.session_id = session_id;
         self
     }
 }
@@ -555,21 +541,17 @@ pub fn native_tools_with_context(context: &NativeToolContext) -> Vec<Arc<dyn Too
         context.metadata_store.clone(),
         context.result_scope.clone(),
     )));
-    tools.push(Arc::new(
-        recall_history::RecallHistoryTool::new(
-            context.metadata_store.clone(),
-            context.result_scope.clone(),
-            context.query_embedder.clone(),
-        )
-        .with_embedding_model_id(context.embedding_model_id.clone()),
-    ));
+    tools.push(Arc::new(recall_history::RecallHistoryTool::new(
+        context.metadata_store.clone(),
+        context.result_scope.clone(),
+        context.query_embedder.clone(),
+    )));
     tools.push(Arc::new(
         file_batch::FileBatchTool::new(
             context.metadata_store.clone(),
             context.path_policy.clone(),
             context.approved_batch_plans.clone(),
         )
-        .with_session_id(context.session_id.clone())
         .with_result_scope(context.result_scope.clone()),
     ));
     tools.push(Arc::new(

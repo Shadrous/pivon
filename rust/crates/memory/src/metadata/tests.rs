@@ -1214,12 +1214,7 @@ fn test_storage_stats_and_data_export_flow() {
     assert!(md.contains("TurboVec provides 4-bit scalar quantization"));
     assert!(md.contains("🛠️ Tool Invocations"));
 
-    // 5. Test Session JSON Export
-    let json_str = store.export_session_json("sess_export").unwrap();
-    assert!(json_str.contains("sess_export"));
-    assert!(json_str.contains("m_u1"));
-
-    // 6. Test Clear Session History
+    // 5. Test Clear Session History
     store.clear_session_history().unwrap();
     let stats_after_clear = store.get_storage_stats().unwrap();
     assert_eq!(stats_after_clear.session_count, 0);
@@ -1272,7 +1267,7 @@ fn reset_trust_scores_preserves_domain_preferences_and_restores_seed_scores() {
 }
 
 #[test]
-fn export_session_json_isolates_active_strict_branch() {
+fn export_session_markdown_isolates_active_strict_branch() {
     let store = MetadataStore::open_in_memory().unwrap();
     store
         .create_session("sess_branch_export", None, "Branch Export", None)
@@ -1305,7 +1300,7 @@ fn export_session_json_isolates_active_strict_branch() {
         .add_session_message(&mk("active", Some("root"), "ACTIVE_BRANCH_MSG", 3))
         .unwrap();
 
-    let exported = store.export_session_json("sess_branch_export").unwrap();
+    let exported = store.export_session_markdown("sess_branch_export").unwrap();
     assert!(exported.contains("ROOT_MSG"));
     assert!(exported.contains("ACTIVE_BRANCH_MSG"));
     assert!(!exported.contains("SIBLING_BRANCH_MSG"));

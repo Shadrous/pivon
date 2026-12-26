@@ -130,10 +130,6 @@ impl OnnxMiniLmEmbedder {
         })
     }
 
-    pub fn model_dir(&self) -> &Path {
-        &self.model_dir
-    }
-
     fn get_or_load_tokenizer(&self) -> Result<&Arc<UnigramTokenizer>> {
         get_or_load_cached_tokenizer(&self.tokenizer, &self.tokenizer_path)
     }

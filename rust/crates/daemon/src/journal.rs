@@ -163,13 +163,6 @@ impl AppJournal {
             Vec::new()
         }
     }
-
-    /// Clear in-memory history.
-    pub fn clear(&self) {
-        if let Ok(mut lock) = self.entries.lock() {
-            lock.clear();
-        }
-    }
 }
 
 #[cfg(test)]

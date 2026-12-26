@@ -1,7 +1,6 @@
 use crate::config::{refresh_host_environment_block, HostEnvironmentProvider, PivonConfig};
 use crate::context::budget::ContextBudget;
 use crate::context::explicit_memory::relevant_memories;
-use crate::context::injected_memory::{InjectedChunk, InjectedMemory};
 use crate::context::sliding_window::{
     AssembledContext, AssemblyInput, ContextAccounting, HistoryPlan, SlidingWindow,
 };
@@ -11,7 +10,6 @@ use crate::engine::ToolCall;
 use anyhow::Result;
 use pivon_memory::{
     MessageRecord, MetadataStore, SessionDeleteCounts, SessionRecord, SessionTreeNode,
-    SummaryRecord,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -44,11 +42,9 @@ pub struct ContextStats {
     pub skills_tokens: usize,
     pub convo_tokens: usize,
     pub summary_tokens: usize,
-    pub injected_tokens: usize,
     pub explicit_memory_tokens: usize,
     pub explicit_memory_records: usize,
     pub assembled_tokens: usize,
-    pub injected_memory_chunks: usize,
     pub summary_count: usize,
 }
 
@@ -77,7 +73,6 @@ pub struct ContextManager {
     metadata_store: MetadataStore,
     token_counter: TokenCounter,
     summarizer: Arc<HierarchicalSummarizer>,
-    injected_memory: Mutex<InjectedMemory>,
     active_session_id: Mutex<Option<String>>,
     active_leaf_id: Mutex<Option<String>>,
     last_request_accounting: Mutex<HashMap<String, ContextAccounting>>,
@@ -141,7 +136,6 @@ impl ContextManager {
             metadata_store,
             token_counter,
             summarizer,
-            injected_memory: Mutex::new(InjectedMemory::new()),
             active_session_id: Mutex::new(None),
             active_leaf_id: Mutex::new(None),
             last_request_accounting: Mutex::new(HashMap::new()),
@@ -388,18 +382,6 @@ impl ContextManager {
         }
 
         Ok((active_after_delete, deleted_counts))
-    }
-
-    /// Add an ephemeral or pinned knowledge chunk into working RAG memory.
-    pub fn inject_knowledge(&self, chunk: InjectedChunk) {
-        let mut mem = self.injected_memory.lock().unwrap();
-        mem.add(chunk);
-    }
-
-    /// Clear ephemeral RAG knowledge after a turn.
-    pub fn clear_ephemeral_knowledge(&self) {
-        let mut mem = self.injected_memory.lock().unwrap();
-        mem.clear_ephemeral();
     }
 
     /// Record a user message through an already admitted session context.
@@ -719,7 +701,6 @@ impl ContextManager {
             .get_branch_messages(&session.id, leaf_id)?;
 
         let summaries = self.metadata_store.get_summaries(&session.id, None)?;
-        let injected_mem = self.injected_memory.lock().unwrap().clone();
         let latest_user = branch_messages
             .iter()
             .rev()
@@ -756,7 +737,6 @@ impl ContextManager {
         budget.total_context = budget.total_context.saturating_sub(headroom);
         SlidingWindow::assemble_with_explicit_memories(AssemblyInput {
             system_prompt: &system_prompt,
-            injected_memory: &injected_mem,
             summaries: &summaries,
             branch_messages: &branch_messages,
             budget: &budget,
@@ -773,11 +753,6 @@ impl ContextManager {
     /// Retrieve the full message tree for the active session.
     pub fn get_session_tree(&self, session_id: &str) -> Result<Vec<SessionTreeNode>> {
         self.metadata_store.get_session_tree(session_id)
-    }
-
-    /// Retrieve all summaries for the active session.
-    pub fn get_session_summaries(&self, session_id: &str) -> Result<Vec<SummaryRecord>> {
-        self.metadata_store.get_summaries(session_id, None)
     }
 
     /// Get real-time stats and budget breakdown for the active session.
@@ -844,9 +819,6 @@ impl ContextManager {
             .get_branch_messages(&session.id, leaf_id)?;
         let summaries = self.metadata_store.get_summaries(&session.id, None)?;
 
-        let injected_guard = self.injected_memory.lock().unwrap();
-        let injected_count = injected_guard.len();
-
         let accounting = accounting.unwrap_or_default();
         let budget = self.budget();
 
@@ -875,15 +847,9 @@ impl ContextManager {
             skills_tokens: accounting.skills_tokens,
             convo_tokens: accounting.convo_tokens,
             summary_tokens: accounting.summary_tokens,
-            injected_tokens: accounting.injected_tokens,
             explicit_memory_tokens: accounting.explicit_memory_tokens,
             explicit_memory_records: accounting.explicit_memory_records,
             assembled_tokens: accounting.assembled_tokens,
-            injected_memory_chunks: if accounting.assembled_tokens > 0 {
-                accounting.injected_memory_chunks
-            } else {
-                injected_count
-            },
             summary_count: summaries.len(),
         })
     }

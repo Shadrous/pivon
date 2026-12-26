@@ -5,10 +5,11 @@
 //! (zero LLM calls, zero automatic network upload).
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use pivon_core::engine::ToolCall;
 use pivon_memory::metadata::{MessageRecord, ToolOutcomeStatus};
 use pivon_memory::SourceEvidence;
+use pivon_tools::recall_history::format_utc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
@@ -55,12 +56,6 @@ pub struct HandoffBriefDraft {
     pub non_completed_steps: Vec<String>,
     /// Open or unresolved questions needing follow-up.
     pub unresolved_questions: Vec<String>,
-}
-
-fn format_utc(unix_secs: u64) -> String {
-    DateTime::<Utc>::from_timestamp(unix_secs as i64, 0)
-        .map(|dt| dt.format("%Y-%m-%d %H:%M UTC").to_string())
-        .unwrap_or_else(|| format!("ts:{unix_secs}"))
 }
 
 fn summarize_call(name: &str, args_raw: &str) -> String {

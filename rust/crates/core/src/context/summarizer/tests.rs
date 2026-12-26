@@ -930,7 +930,6 @@ fn heuristic_block_summary() {
 #[tokio::test]
 async fn compaction_produces_latest_l2_and_skips_recompaction_of_identical_history() {
     use crate::context::budget::ContextBudget;
-    use crate::context::injected_memory::InjectedMemory;
     use crate::context::sliding_window::SlidingWindow;
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1103,7 +1102,6 @@ async fn compaction_produces_latest_l2_and_skips_recompaction_of_identical_histo
     let assembled = SlidingWindow::assemble_with_explicit_memories(
         crate::context::sliding_window::AssemblyInput {
             system_prompt: "system",
-            injected_memory: &InjectedMemory::new(),
             summaries: &all_summaries,
             branch_messages: &all_messages,
             budget: &budget,

@@ -220,7 +220,7 @@ impl MetadataStore {
             ",
         )?;
 
-        explicit_memory::migrate(conn)?;
+        explicit_memory::create_tables(conn)?;
 
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_sessions_project_id ON sessions(project_id, updated_at DESC)",

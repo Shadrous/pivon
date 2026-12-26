@@ -182,11 +182,6 @@ fn cached_mcp_tools(
     }
 }
 
-/// Access the process-shared `RuntimeCoordinator` owned by `pivon-api`.
-pub fn runtime_coordinator() -> Result<Arc<RuntimeCoordinator>> {
-    get_runtime_coordinator()
-}
-
 /// Access the process-shared `ContextManager` owned by `pivon-api`.
 pub fn context_manager() -> Result<&'static Mutex<ContextManager>> {
     get_context_manager()
@@ -710,15 +705,20 @@ pub(crate) fn active_stream_count() -> usize {
 
 pub(crate) type EventEmitter = Arc<Mutex<Box<dyn FnMut(StreamEvent) + Send>>>;
 
+pub(crate) fn open_usage_journal(
+    config: &PivonConfig,
+) -> Result<pivon_memory::journal::UsageJournal> {
+    pivon_memory::journal::UsageJournal::open(
+        &config
+            .resolve_data_dir()
+            .join("db")
+            .join("usage-journal.db"),
+    )
+}
+
 /// Store a content-free journal record; failures are logged, never shown.
 fn record_usage_journal(config: &PivonConfig, record: pivon_memory::journal::RequestRecord) {
-    let path = config
-        .resolve_data_dir()
-        .join("db")
-        .join("usage-journal.db");
-    if let Err(error) =
-        pivon_memory::journal::UsageJournal::open(&path).and_then(|journal| journal.record(&record))
-    {
+    if let Err(error) = open_usage_journal(config).and_then(|journal| journal.record(&record)) {
         tracing::warn!("Usage journal not updated: {error:#}");
     }
 }
@@ -729,12 +729,8 @@ pub(crate) fn count_usage_signal(route: &str, signal: &str) {
     if !config.usage_journal_enabled {
         return;
     }
-    let path = config
-        .resolve_data_dir()
-        .join("db")
-        .join("usage-journal.db");
     let day = chrono::Local::now().format("%Y-%m-%d").to_string();
-    if let Err(error) = pivon_memory::journal::UsageJournal::open(&path)
+    if let Err(error) = open_usage_journal(&config)
         .and_then(|journal| journal.count_signal(&day, &config.model_file, route, signal))
     {
         tracing::warn!("Usage journal not updated: {error:#}");

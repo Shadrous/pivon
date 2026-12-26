@@ -24,14 +24,6 @@ pub struct SkillsView {
     _subs: Vec<Subscription>,
 }
 
-fn identity(skill: &SkillManifest) -> String {
-    skill
-        .install_path
-        .as_ref()
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|| skill.name.clone())
-}
-
 fn source_label(source: Option<&SkillSource>) -> String {
     match source {
         None => "Local file · unverified".into(),
@@ -140,7 +132,7 @@ impl SkillsView {
 
     fn skill_card(&self, skill: &SkillManifest, cx: &mut Context<Self>) -> Div {
         let theme = *cx.theme();
-        let id = identity(skill);
+        let id = AppState::skill_key(skill);
         let busy = self.app.read(cx).skill_busy(skill);
         let open = self.inspecting.as_deref() == Some(&id);
         let risk = match skill.risk_level.as_str() {

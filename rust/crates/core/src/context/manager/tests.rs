@@ -267,7 +267,6 @@ fn explicit_memories_are_fresh_scoped_relevant_accounted_and_survive_restart() {
             + assembled.accounting.skills_tokens
             + assembled.accounting.convo_tokens
             + assembled.accounting.summary_tokens
-            + assembled.accounting.injected_tokens
             + assembled.accounting.explicit_memory_tokens
             + assembled.accounting.framing_tokens
     );
@@ -787,7 +786,6 @@ fn test_context_stats_partitions_sum_to_assembled_tokens() {
             + stats.skills_tokens
             + stats.convo_tokens
             + stats.summary_tokens
-            + stats.injected_tokens
             + stats.explicit_memory_tokens
             + stats.request_framing_tokens,
         "assembled_tokens must strictly equal the sum of all individual partitions"
@@ -848,7 +846,6 @@ fn test_context_stats_separates_tools_and_skills_overhead() {
             + stats.skills_tokens
             + stats.convo_tokens
             + stats.summary_tokens
-            + stats.injected_tokens
             + stats.explicit_memory_tokens
             + stats.request_framing_tokens
     );

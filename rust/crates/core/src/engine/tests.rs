@@ -2078,13 +2078,6 @@ async fn request_boundary_accounting_matches_two_captured_tool_turns() {
             failure_reason: None,
         })
         .unwrap();
-    manager.inject_knowledge(crate::context::InjectedChunk {
-        id: "rag_fixture".to_string(),
-        source_path: "fixture.md".to_string(),
-        content: "RAG grounding content that must remain in the request.".repeat(12),
-        score: 0.99,
-        pinned: true,
-    });
     let mut turn = manager.bind_session(None).unwrap();
     for index in 0..28 {
         manager
@@ -2134,7 +2127,6 @@ async fn request_boundary_accounting_matches_two_captured_tool_turns() {
     let tools_schema = dispatcher.openai_tools_definitions();
     let assembled = manager.assemble_context(Some(&tools_schema)).unwrap();
     assert!(assembled.accounting.summary_tokens > 0);
-    assert!(assembled.accounting.injected_tokens > 0);
     assert!(assembled.accounting.skills_tokens > 0);
 
     let initial_accounting = assembled.accounting.clone();
@@ -2503,7 +2495,6 @@ async fn outgoing_requests_refresh_scoped_memory_after_a_tool_forgets_it() {
                 + snapshot.skills_tokens
                 + snapshot.convo_tokens
                 + snapshot.summary_tokens
-                + snapshot.injected_tokens
                 + snapshot.explicit_memory_tokens
                 + snapshot.framing_tokens
         );
@@ -3511,7 +3502,11 @@ async fn inference_redirect_policy_blocks_loopback_to_public_forwarding() {
         .unwrap();
     let engine = InferenceEngine { client, config };
 
-    let task = tokio::spawn(async move { engine.chat(&[ChatMessage::user("redirect")]).await });
+    let task = tokio::spawn(async move {
+        engine
+            .send_background(&[ChatMessage::user("redirect")])
+            .await
+    });
     ready_rx
         .await
         .expect("source fixture should receive inference");

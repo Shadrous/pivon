@@ -1197,22 +1197,25 @@ async fn recall_forget_reopen_export_and_next_model_request_leak_nothing() {
         "forgotten attachment file must be removed from disk"
     );
 
-    // 4. Reopen SQLite from disk, export JSON & Markdown, and inspect the next model request.
+    // 4. Reopen SQLite from disk, check the stored messages and the Markdown export, and inspect the next model request.
     let reopened = MetadataStore::open(&db_path).unwrap();
-    let export_json = reopened.export_session_json("s1").unwrap();
+    let stored = serde_json::to_string(&reopened.get_branch_messages("s1", None).unwrap()).unwrap();
     let export_md = reopened.export_session_markdown("s1").unwrap();
-    for (label, text) in [("json", &export_json), ("markdown", &export_md)] {
+    for (label, text) in [
+        ("stored messages", &stored),
+        ("markdown export", &export_md),
+    ] {
         assert!(
             !text.contains("ORION_9911_DELTA"),
-            "{label} export leaked forgotten passphrase: {text}"
+            "{label} leaked forgotten passphrase: {text}"
         );
         assert!(
             !text.contains("confidential_diagram.png"),
-            "{label} export leaked forgotten attachment name: {text}"
+            "{label} leaked forgotten attachment name: {text}"
         );
         assert!(
             !text.contains(&attachment.id),
-            "{label} export leaked forgotten attachment hash: {text}"
+            "{label} leaked forgotten attachment hash: {text}"
         );
     }
 

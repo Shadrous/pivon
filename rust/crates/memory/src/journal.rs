@@ -7,8 +7,8 @@
 //!
 //! It lives in its own SQLite file (`data/db/usage-journal.db`), outside the
 //! backed-up database. Rows older than 90 days are folded into daily counts.
-//! Per-model learned fixes (`pivon-core::learned_fixes`) read these counts;
-//! the journal itself changes nothing.
+//! Nothing in Pivon acts on it: it is there to be inspected, and the user can
+//! clear it.
 
 use anyhow::Result;
 use rusqlite::{params, Connection};
@@ -56,6 +56,7 @@ pub struct UsageJournal {
 }
 
 /// A folded count: day, model, route, signal, count.
+#[cfg(test)]
 pub type DailyCount = (String, String, String, String, i64);
 
 impl UsageJournal {
@@ -116,6 +117,7 @@ impl UsageJournal {
     }
 
     /// Detail rows, oldest first.
+    #[cfg(test)]
     pub fn records(&self) -> Result<Vec<RequestRecord>> {
         let connection = self.lock()?;
         let mut statement =
@@ -125,6 +127,7 @@ impl UsageJournal {
     }
 
     /// Folded counts: (day, model, route, signal, count).
+    #[cfg(test)]
     pub fn daily_counts(&self) -> Result<Vec<DailyCount>> {
         let connection = self.lock()?;
         let mut statement = connection.prepare(
@@ -142,7 +145,7 @@ impl UsageJournal {
         rows.map(|row| Ok(row?)).collect()
     }
 
-    /// Delete everything (Settings > Clear usage journal).
+    /// Delete everything (Settings > Data > Clean up).
     pub fn clear(&self) -> Result<()> {
         let connection = self.lock()?;
         connection.execute_batch("DELETE FROM request_outcomes; DELETE FROM daily_counts;")?;
@@ -245,6 +248,7 @@ mod tests {
         );
         journal.clear().unwrap();
         assert!(journal.records().unwrap().is_empty());
+        assert!(journal.daily_counts().unwrap().is_empty());
         // Windows cannot delete a database that is still open.
         drop(journal);
         std::fs::remove_dir_all(dir).unwrap();

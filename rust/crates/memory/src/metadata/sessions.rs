@@ -22,6 +22,27 @@ pub fn result_handle_prefix(message_id: &str) -> String {
     segment.chars().take(8).collect()
 }
 
+fn insert_summary(conn: &rusqlite::Connection, summary: &SummaryRecord) -> Result<()> {
+    conn.execute(
+        "INSERT INTO summaries (id, session_id, level, start_message_id, end_message_id, summary_text, token_count, created_at, method, degraded, failure_reason)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![
+            &summary.id,
+            &summary.session_id,
+            summary.level as i64,
+            &summary.start_message_id,
+            &summary.end_message_id,
+            &summary.summary_text,
+            summary.token_count as i64,
+            summary.created_at as i64,
+            &summary.method,
+            i64::from(summary.degraded),
+            &summary.failure_reason,
+        ],
+    )?;
+    Ok(())
+}
+
 impl MetadataStore {
     // ==========================================
     // Session Management & Persistence (M4)
@@ -550,29 +571,11 @@ impl MetadataStore {
     // Hierarchical Summary Storage (M4)
     // ==========================================
 
-    /// Save a hierarchical summary (Level 1 or Level 2) into SQLite.
+    /// Store a summary without the revision checks of `save_summary_if_current`,
+    /// to set up tests.
     pub fn save_summary(&self, summary: &SummaryRecord) -> Result<()> {
         let conn = self.conn()?;
-
-        conn.execute(
-            "INSERT INTO summaries (id, session_id, level, start_message_id, end_message_id, summary_text, token_count, created_at, method, degraded, failure_reason)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-            params![
-                &summary.id,
-                &summary.session_id,
-                summary.level as i64,
-                &summary.start_message_id,
-                &summary.end_message_id,
-                &summary.summary_text,
-                summary.token_count as i64,
-                summary.created_at as i64,
-                &summary.method,
-                i64::from(summary.degraded),
-                &summary.failure_reason,
-            ],
-        )?;
-
-        Ok(())
+        insert_summary(&conn, summary)
     }
 
     /// Publish a summary only if the session is still the same revision and
@@ -626,23 +629,7 @@ impl MetadataStore {
             return Ok(false);
         }
 
-        transaction.execute(
-            "INSERT INTO summaries (id, session_id, level, start_message_id, end_message_id, summary_text, token_count, created_at, method, degraded, failure_reason)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-            params![
-                &summary.id,
-                &summary.session_id,
-                summary.level as i64,
-                &summary.start_message_id,
-                &summary.end_message_id,
-                &summary.summary_text,
-                summary.token_count as i64,
-                summary.created_at as i64,
-                &summary.method,
-                i64::from(summary.degraded),
-                &summary.failure_reason,
-            ],
-        )?;
+        insert_summary(&transaction, summary)?;
         transaction.commit()?;
         Ok(true)
     }

@@ -193,23 +193,22 @@ pub(crate) fn remove_unreferenced_in(
     store_db: &pivon_memory::MetadataStore,
     data_root: &Path,
 ) -> Result<usize> {
+    remove_unreferenced_from(store_db, &data_root.join("attachments"))
+}
+
+fn remove_unreferenced_from(store_db: &pivon_memory::MetadataStore, dir: &Path) -> Result<usize> {
     let _gc = gc_lock();
     let mut referenced = store_db.referenced_attachment_ids()?;
     if let Ok(drafts) = drafts().lock() {
         referenced.extend(drafts.keys().cloned());
     }
-    attachments::remove_unreferenced(&data_root.join("attachments"), &referenced)
+    attachments::remove_unreferenced(dir, &referenced)
 }
 
 /// Remove stored files no message or draft references in the active profile.
 /// Run after deleting conversations.
 pub(crate) fn remove_unreferenced(store_db: &pivon_memory::MetadataStore) -> Result<usize> {
-    let _gc = gc_lock();
-    let mut referenced = store_db.referenced_attachment_ids()?;
-    if let Ok(drafts) = drafts().lock() {
-        referenced.extend(drafts.keys().cloned());
-    }
-    attachments::remove_unreferenced(&store(), &referenced)
+    remove_unreferenced_from(store_db, &store())
 }
 
 #[cfg(test)]

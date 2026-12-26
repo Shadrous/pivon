@@ -1157,14 +1157,8 @@ fn global_manager() -> &'static Arc<SearxngManager> {
         .get_or_init(|| Arc::new(SearxngManager::new(RuntimePaths::discover(), DEFAULT_PORT)))
 }
 
-/// Start the bundled search runtime, or return a truthful optional-service
-/// failure without affecting local inference.
-pub async fn start_managed_searxng(config: &PivonConfig) -> SearxngStatus {
-    let enabled = config.internet_enabled && ToolExecutionPolicy::current().internet_enabled();
-    global_manager().reconcile(enabled).await
-}
-
-/// Keep the managed service aligned with the persisted internet policy.
+/// Start or stop the managed service to match the saved internet policy. A
+/// failure is reported in the status and never affects local inference.
 pub async fn reconcile_managed_searxng(config: &PivonConfig) -> SearxngStatus {
     let enabled = config.internet_enabled && ToolExecutionPolicy::current().internet_enabled();
     global_manager().reconcile(enabled).await
