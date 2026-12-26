@@ -1411,10 +1411,16 @@ async fn is_healthy(client: &reqwest::Client, config: &PivonConfig) -> bool {
         request = request.bearer_auth(managed_engine_api_key());
     }
     if crate::engine::is_loopback_host(&config.server_host) {
-        request
-            .send()
-            .await
-            .is_ok_and(|response| response.status().is_success())
+        let Ok(response) = request.send().await else {
+            return false;
+        };
+        let healthy = response.status().is_success();
+        if healthy && config.engine.kind == EngineKind::Strata {
+            if let Ok(health) = response.json::<serde_json::Value>().await {
+                crate::strata::record_served_context(&config.resolve_model_path(), &health);
+            }
+        }
+        healthy
     } else {
         pivon_tools::run_with_public_policy(
             async move { request.send().await.map_err(anyhow::Error::from) },

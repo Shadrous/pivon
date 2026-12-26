@@ -281,18 +281,35 @@ pub fn last_log_line(install: &StrataInstall) -> Option<String> {
 // Hardware fit
 // ---------------------------------------------------------------------------
 
-/// Memory rules from Strata's own planner (`strata_control/inkling_fit.py`,
-/// 0.1.96), in bytes. They describe the engine, not this machine.
+/// Memory rules of the engine Pivon installs, in bytes. They describe the
+/// engine, not this machine. Cards: Strata's planner
+/// (`strata_control/inkling_fit.py`, 0.1.96).
 const GLOBAL_KV_PER_TOKEN: u64 = 32_768;
 const WINDOWED_KV: u64 = 172_000_000;
 const DRAFTER_KV_PER_TOKEN: u64 = 4_096;
-const UNIFIED_RESERVE: u64 = 5_000_000_000;
 const CARD_RESERVE: u64 = 1_600_000_000;
 const HOST_RAM_RESERVE: u64 = 6_000_000_000;
+/// Macs: the engine (`ink_metal_runner.h`, 0.1.83) shrinks the context until
+/// everything fits what Metal lets one process use, about 74% of the memory
+/// (11.84 GiB measured on a 16 GiB Mac), and never uses the drafter except
+/// with SQ-20 on the largest M5 Max.
+const METAL_SHARE_PERCENT: u64 = 74;
+const METAL_FIXED: u64 = 767 << 20;
 /// Weights streamed from the SSD beyond this make replies crawl.
 const SSD_TOLERANCE: u64 = 2_000_000_000;
-/// Context sizes tried for a recommendation, largest first.
-const CONTEXT_TIERS: [u64; 4] = [65_536, 32_768, 16_384, 8_192];
+/// What the engine keeps when nothing larger fits.
+const SMALLEST_CONTEXT: u64 = 4_096;
+/// The largest context recommended by itself; more only costs memory.
+const LARGEST_CONTEXT: u64 = 65_536;
+
+/// Memory the engine leaves to the system inside Metal's limit.
+fn metal_headroom(limit: u64) -> u64 {
+    if limit <= 14 << 30 {
+        1 << 30
+    } else {
+        3 << 29
+    }
+}
 
 /// How an Inkling 2 pack would run on a machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -300,7 +317,7 @@ pub struct StrataFit {
     pub fit: FitClass,
     pub needed_mb: u64,
     pub limit_mb: u64,
-    /// Largest tier that keeps the model fully in fast memory.
+    /// Largest context that keeps the model fully in fast memory.
     pub recommended_context: u64,
 }
 
@@ -310,33 +327,38 @@ pub fn assess(pack_bytes: u64, drafter_bytes: u64, machine: &MachineFacts) -> Op
     const MIB: u64 = 1024 * 1024;
     let ram = machine.ram_total_mb.map(|mb| mb * MIB);
     // `spill` is where weights go when the fast memory is full.
-    let (limit, spill) = if machine.unified_memory {
-        (ram?.saturating_sub(UNIFIED_RESERVE), SSD_TOLERANCE)
+    let (limit, spill, fixed, per_token) = if machine.unified_memory {
+        let metal = ram? * METAL_SHARE_PERCENT / 100;
+        (
+            metal.saturating_sub(metal_headroom(metal)),
+            SSD_TOLERANCE,
+            pack_bytes + METAL_FIXED,
+            GLOBAL_KV_PER_TOKEN,
+        )
     } else {
         let card = machine.gpu.as_ref()?.total_mb * MIB;
-        (
-            card.saturating_sub(CARD_RESERVE),
-            ram.unwrap_or(0).saturating_sub(HOST_RAM_RESERVE),
-        )
-    };
-    let needed = |context: u64| {
-        let drafter = if drafter_bytes > 0 {
-            drafter_bytes + DRAFTER_KV_PER_TOKEN * context
+        let drafter_kv = if drafter_bytes > 0 {
+            DRAFTER_KV_PER_TOKEN
         } else {
             0
         };
-        pack_bytes + WINDOWED_KV + GLOBAL_KV_PER_TOKEN * context + drafter
+        (
+            card.saturating_sub(CARD_RESERVE),
+            ram.unwrap_or(0).saturating_sub(HOST_RAM_RESERVE),
+            pack_bytes + WINDOWED_KV + drafter_bytes,
+            GLOBAL_KV_PER_TOKEN + drafter_kv,
+        )
     };
-    let smallest = CONTEXT_TIERS[CONTEXT_TIERS.len() - 1];
-    let resident = CONTEXT_TIERS
-        .into_iter()
-        .find(|&context| needed(context) <= limit);
-    let context = resident.unwrap_or(smallest);
+    let needed = |context: u64| fixed + per_token * context;
+    let resident = limit.saturating_sub(fixed) / per_token / 1024 * 1024;
+    let context = resident.clamp(SMALLEST_CONTEXT, LARGEST_CONTEXT);
     Some(StrataFit {
-        fit: match resident {
-            Some(_) => FitClass::Fits,
-            None if needed(smallest) <= limit + spill => FitClass::FitsWithTricks,
-            None => FitClass::TooBig,
+        fit: if resident >= SMALLEST_CONTEXT {
+            FitClass::Fits
+        } else if needed(SMALLEST_CONTEXT) <= limit + spill {
+            FitClass::FitsWithTricks
+        } else {
+            FitClass::TooBig
         },
         needed_mb: needed(context) / MIB,
         limit_mb: limit / MIB,
@@ -353,6 +375,40 @@ pub fn assess_installed(folder: &Path, draft: bool, machine: &MachineFacts) -> O
         drafter.and_then(|path| size(&path)).unwrap_or(0),
         machine,
     )
+}
+
+/// Contexts running engines reported, by model folder.
+static SERVED: std::sync::Mutex<Vec<(PathBuf, usize)>> = std::sync::Mutex::new(Vec::new());
+
+/// Remember the context a started engine reports in `/health`.
+pub(crate) fn record_served_context(folder: &Path, health: &Value) {
+    let Some(context) = health.get("max_context").and_then(Value::as_u64) else {
+        return;
+    };
+    if let (Ok(mut served), true) = (SERVED.lock(), context > 0) {
+        served.retain(|(known, _)| known != folder);
+        served.push((folder.to_path_buf(), context as usize));
+    }
+}
+
+/// The context the engine gives when asked for `wanted`. On Macs it silently
+/// shrinks what does not fit, so a started engine's own report counts, and
+/// until then the same rule. Cards move weights out instead.
+pub fn served_context(folder: &Path, wanted: usize) -> usize {
+    let reported = SERVED
+        .lock()
+        .ok()
+        .and_then(|served| Some(served.iter().find(|(known, _)| known == folder)?.1));
+    let limit = reported.or_else(|| {
+        let machine = crate::hardware::machine_facts_recent();
+        machine
+            .unified_memory
+            .then(|| assess_installed(folder, false, &machine))
+            .flatten()
+            .map(|fit| fit.recommended_context as usize)
+            .filter(|&context| context < LARGEST_CONTEXT as usize)
+    });
+    limit.map_or(wanted, |limit| wanted.min(limit))
 }
 
 #[cfg(test)]

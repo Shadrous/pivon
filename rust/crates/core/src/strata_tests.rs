@@ -183,3 +183,27 @@ fn requests_carry_the_effort_and_the_thinking_budget() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_mac_recommendation_matches_the_context_the_engine_allocates() {
+    // SQ-10 on a 16 GiB Mac: the engine shrank 32768 to 11264.
+    let fit = assess(SQ10, DRAFTER, &unified(16_384)).unwrap();
+    assert_eq!(fit.fit, FitClass::Fits);
+    assert!(
+        (8_192..=12_288).contains(&fit.recommended_context),
+        "{}",
+        fit.recommended_context
+    );
+}
+
+#[test]
+fn requests_use_the_context_the_engine_reports() {
+    let model = folder("served");
+    record_served_context(&model, &serde_json::json!({"max_context": 11_264}));
+    assert_eq!(served_context(&model, 32_768), 11_264);
+    assert_eq!(served_context(&model, 8_192), 8_192);
+    // Zero means the engine is restarting; the last real number stays.
+    record_served_context(&model, &serde_json::json!({"max_context": 0}));
+    assert_eq!(served_context(&model, 32_768), 11_264);
+    let _ = std::fs::remove_dir_all(model);
+}

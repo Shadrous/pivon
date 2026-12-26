@@ -398,7 +398,7 @@ impl InferenceEngine {
         record_request_built(
             diagnostic.as_deref(),
             &req_body,
-            self.config.context_length,
+            self.config.context_tokens(),
             !background && !self.config.disable_thinking,
             1,
         )?;

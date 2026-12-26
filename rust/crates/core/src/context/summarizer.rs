@@ -200,7 +200,7 @@ impl HierarchicalSummarizer {
                     lease.config().server_port,
                     lease.config().engine.kind,
                     lease.config().model_file.clone(),
-                    lease.config().context_length,
+                    lease.config().context_tokens(),
                     lease.config().max_tokens,
                     lease.config().internal_task_template_kwargs(),
                 )

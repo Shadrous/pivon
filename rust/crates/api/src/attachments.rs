@@ -155,14 +155,13 @@ pub fn check_fits(
     if media == 0 {
         return Ok(());
     }
-    let room = config
-        .context_length
+    let context = config.context_tokens();
+    let room = context
         .saturating_sub(fixed_tokens)
         .saturating_sub(message_tokens);
     if media > room {
         anyhow::bail!(
-            "The attachments need about {media} tokens, but only about {room} fit in this model's {}-token context. Remove some, use a smaller image or a shorter clip, or raise the context length in settings.",
-            config.context_length
+            "The attachments need about {media} tokens, but only about {room} fit in this model's {context}-token context. Remove some, use a smaller image or a shorter clip, or raise the context length in settings."
         );
     }
     Ok(())

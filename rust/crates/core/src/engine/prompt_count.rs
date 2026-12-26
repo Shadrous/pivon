@@ -58,7 +58,7 @@ impl InferenceEngine {
         let counter = TokenCounter::default();
         let available = self
             .config
-            .context_length
+            .context_tokens()
             .saturating_sub(self.config.completion_ceiling());
         let Some(tools) = tools else {
             return counter;

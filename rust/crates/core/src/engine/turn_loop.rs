@@ -391,7 +391,7 @@ impl InferenceEngine {
             state.tools_schema.as_ref().filter(|_| !state.rescue_turn),
             &state.token_counter,
             &state.semantic_accounting,
-            self.config.context_length,
+            self.config.context_tokens(),
             if thinking_this_turn {
                 self.config.effective_max_tokens()
             } else {
@@ -521,7 +521,7 @@ impl InferenceEngine {
         record_request_built(
             state.diagnostic.as_deref(),
             &req_body,
-            self.config.context_length,
+            self.config.context_tokens(),
             prepared.thinking_this_turn,
             turn + 1,
         )?;

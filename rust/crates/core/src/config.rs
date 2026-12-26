@@ -772,13 +772,24 @@ impl PivonConfig {
         (max_tokens / 2).max(512.min(max_tokens))
     }
 
+    /// The context requests can count on: the setting, or less where Strata
+    /// cannot fit it.
+    pub fn context_tokens(&self) -> usize {
+        if self.engine.kind == crate::engines::EngineKind::Strata {
+            crate::strata::served_context(&self.resolve_model_path(), self.context_length)
+        } else {
+            self.context_length
+        }
+    }
+
     /// The share of the context window a completion may reserve; the same
     /// cap `ContextBudget` applies to its generation reserve.
     fn completion_share(&self) -> usize {
-        if self.context_length <= 4096 {
-            self.context_length / 4
+        let context = self.context_tokens();
+        if context <= 4096 {
+            context / 4
         } else {
-            self.context_length / 3
+            context / 3
         }
     }
 

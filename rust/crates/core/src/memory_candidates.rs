@@ -360,7 +360,7 @@ async fn infer_candidates(
         + token_counter.estimate_text(&user_payload)
         + MAX_RESPONSE_TOKENS
         + 16;
-    if estimated > config.context_length {
+    if estimated > config.context_tokens() {
         bail!(
             "conversation memory extraction exceeds the configured context limit (estimated {estimated} tokens)"
         );

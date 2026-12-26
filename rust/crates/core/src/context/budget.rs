@@ -49,7 +49,7 @@ impl ContextBudget {
     pub fn from_config(config: &PivonConfig) -> Self {
         // Reserve what the deepest thinking setting may use: thinking can be
         // switched per request after the history was assembled.
-        let mut budget = Self::new(config.context_length, config.completion_ceiling());
+        let mut budget = Self::new(config.context_tokens(), config.completion_ceiling());
         budget.explicit_memory_token_cap = config.explicit_memory_token_cap;
         budget
     }
