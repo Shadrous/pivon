@@ -139,10 +139,16 @@ impl Tool for RipgrepTool {
             };
 
             let reader = BufReader::new(file);
-            let display_path = path
-                .strip_prefix(&search_path)
-                .unwrap_or(path)
-                .to_string_lossy();
+            // Shown as `path` was given, so `read_file` can open it as is.
+            let inside = path.strip_prefix(&search_path).unwrap_or(path);
+            let display_path = if inside.as_os_str().is_empty() {
+                PathBuf::from(search_path_str)
+            } else if search_path_str == "." {
+                inside.to_path_buf()
+            } else {
+                PathBuf::from(search_path_str).join(inside)
+            };
+            let display_path = display_path.to_string_lossy();
 
             for (line_idx, line_res) in reader.lines().enumerate() {
                 if matches.len() >= max_results {
@@ -275,6 +281,18 @@ mod tests {
         assert!(found.contains("code.rs"));
         assert!(!found.contains("server.pem"));
         assert!(!found.contains("FINDME_SECRET_KEY"));
+
+        // Matches in a subfolder or a single file keep a path that opens.
+        fs::create_dir_all(root.join("src/deep")).unwrap();
+        fs::write(root.join("src/deep/a.rs"), "NEEDLE").unwrap();
+        for path in ["src", "src/deep/a.rs", "."] {
+            let found = tool
+                .execute(json!({"pattern": "NEEDLE", "path": path}))
+                .await
+                .unwrap();
+            let shown = found.split(":1:").next().unwrap();
+            assert!(root.join(shown).is_file(), "{path}: {found}");
+        }
 
         // Explicit path outside root is rejected.
         let err = tool

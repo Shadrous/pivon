@@ -657,3 +657,53 @@ fn branch_isolation_l1_summary_on_branch_a_does_not_suppress_branch_b_compaction
         .collect();
     assert_eq!(ids, vec!["m1", "m2", "b1", "b2"]);
 }
+
+#[test]
+fn a_result_too_large_for_the_window_becomes_a_pointer_not_a_missing_call() {
+    let budget = ContextBudget::new(2048, 512);
+    let counter = TokenCounter::new("127.0.0.1", 9);
+    let calls = serde_json::to_string(&vec![ToolCall {
+        id: "read".to_string(),
+        call_type: "function".to_string(),
+        function: crate::engine::FunctionCall {
+            name: "read_file".to_string(),
+            arguments: "{\"path\":\"big.py\"}".to_string(),
+        },
+    }])
+    .unwrap();
+    let history = vec![
+        record("latest", "user", "fix big.py", None, None, None),
+        record("call", "assistant", "", None, Some(calls), None),
+        record(
+            "result",
+            "tool",
+            &"some code\n".repeat(4_000),
+            Some("read"),
+            None,
+            Some("read_file"),
+        ),
+    ];
+    let assembled = SlidingWindow::assemble_with_explicit_memories(AssemblyInput {
+        system_prompt: "system",
+        injected_memory: &InjectedMemory::new(),
+        summaries: &[],
+        branch_messages: &history,
+        budget: &budget,
+        token_counter: &counter,
+        tools_schema: None,
+        session_id: "",
+        project_root: None,
+        explicit_memories: &[],
+        model_input: &ModelInput::default(),
+    })
+    .unwrap();
+
+    assert!(assembled.accounting.fits_context);
+    let result = assembled
+        .messages
+        .iter()
+        .find(|message| message.role == MessageRole::Tool)
+        .and_then(|message| message.content.as_deref())
+        .expect("the call and its result stay");
+    assert!(result.contains("4000 lines") && result.contains("read_result(id="));
+}

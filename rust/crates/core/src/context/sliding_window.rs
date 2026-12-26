@@ -267,15 +267,18 @@ impl SlidingWindow {
                 .iter()
                 .position(|unit| unit.start <= message_index && message_index < unit.end)
         });
-        let unit_tokens = |unit: HistoryUnit, keep_media: bool| {
+        let sized_unit_tokens = |unit: HistoryUnit, keep_media: bool, shorten: bool| {
             Self::unit_tokens(
                 unit,
                 working_messages,
                 token_counter,
                 model_input,
                 keep_media,
+                shorten,
             )
         };
+        let unit_tokens =
+            |unit: HistoryUnit, keep_media: bool| sized_unit_tokens(unit, keep_media, false);
         let mandatory_tokens = mandatory_unit
             .map(|unit_index| unit_tokens(history_units[unit_index], true))
             .unwrap_or_default();
@@ -338,6 +341,7 @@ impl SlidingWindow {
         // before old text.
         let mut selected_units = vec![false; history_units.len()];
         let mut keep_media = vec![false; history_units.len()];
+        let mut shortened = vec![false; history_units.len()];
         let mut accumulated_tokens = 0;
 
         // Reserve the latest user prompt before considering optional history.
@@ -372,9 +376,15 @@ impl SlidingWindow {
                 selected_units[unit_index] = true;
                 accumulated_tokens += unit_tokens;
             } else if is_after_mandatory {
-                // A post-prompt response is optional when reopening a branch;
-                // skip it while continuing to protect the mandatory prompt.
-                continue;
+                // A tool result too large for the room left becomes a pointer
+                // the model can read in parts. Dropping the call would make
+                // the model repeat it.
+                let pointer_tokens = sized_unit_tokens(unit, false, true);
+                if accumulated_tokens + pointer_tokens <= working_budget {
+                    selected_units[unit_index] = true;
+                    shortened[unit_index] = true;
+                    accumulated_tokens += pointer_tokens;
+                }
             } else {
                 // Older history is a suffix selection: once the next complete
                 // unit cannot fit, still older units are not useful without it.
@@ -383,7 +393,7 @@ impl SlidingWindow {
         }
 
         for unit_index in (0..history_units.len()).rev() {
-            if !selected_units[unit_index] || keep_media[unit_index] {
+            if !selected_units[unit_index] || keep_media[unit_index] || shortened[unit_index] {
                 continue;
             }
             let unit = history_units[unit_index];
@@ -402,7 +412,8 @@ impl SlidingWindow {
                 working_messages[unit.start..unit.end].iter().enumerate()
             {
                 let absolute_index = unit.start + message_index;
-                let is_recent = working_messages.len().saturating_sub(1) - absolute_index < 4;
+                let is_recent = !shortened[unit_index]
+                    && working_messages.len().saturating_sub(1) - absolute_index < 4;
                 final_messages.push(Self::convert_record_to_chat_message(
                     message,
                     is_recent,
@@ -562,10 +573,11 @@ impl SlidingWindow {
         token_counter: &TokenCounter,
         model_input: &ModelInput,
         keep_media: bool,
+        shorten: bool,
     ) -> usize {
         (unit.start..unit.end)
             .map(|index| {
-                let is_recent = branch_messages.len().saturating_sub(1) - index < 4;
+                let is_recent = !shorten && branch_messages.len().saturating_sub(1) - index < 4;
                 let message = Self::convert_record_to_chat_message(
                     &branch_messages[index],
                     is_recent,
