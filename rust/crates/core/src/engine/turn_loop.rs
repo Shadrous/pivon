@@ -2,12 +2,12 @@ use super::client::{is_loopback_host, next_inference_stream_item, send_inference
 use super::helpers::{
     append_to_latest_tool_or_user, append_to_latest_user_message, apply_learned_fixes_to_calls,
     ask_with_findings, attach_failure_notes, attach_media_parts, attach_tool_turn_reasoning,
-    engine_error_message, engine_refusal_message, ensure_unique_tool_call_ids,
-    is_deterministic_retryable_tool_error, offers_tool, record_learned_recovery,
-    repair_tool_call_arguments, stream_failure_message, wrap_untrusted_tool_outputs,
-    ANSWER_FROM_FINDINGS, ANSWER_IN_TEXT, ATTACHED_FILES_NOTE, CITED_WITHOUT_SEARCH,
-    ENGINE_ERROR_TEXT, FORCED_ANSWER_NOTE, INVALID_ARGUMENTS, SEARCH_BEFORE_CITING, STOPPED_ANSWER,
-    UNFINISHED_ANSWER,
+    drop_oldest_reasoning, engine_error_message, engine_refusal_message,
+    ensure_unique_tool_call_ids, is_deterministic_retryable_tool_error, offers_tool,
+    record_learned_recovery, repair_tool_call_arguments, stream_failure_message,
+    wrap_untrusted_tool_outputs, ANSWER_FROM_FINDINGS, ANSWER_IN_TEXT, ATTACHED_FILES_NOTE,
+    CITED_WITHOUT_SEARCH, ENGINE_ERROR_TEXT, FORCED_ANSWER_NOTE, INVALID_ARGUMENTS,
+    SEARCH_BEFORE_CITING, STOPPED_ANSWER, UNFINISHED_ANSWER,
 };
 use super::protocol::{
     record_request_built, ChatCompletionRequest, ChatMessage, ChatStreamChunk, ChatStreamTimings,
@@ -386,18 +386,27 @@ impl InferenceEngine {
         attach_media_parts(&mut prepared_messages, &state.attachment_store);
 
         let thinking_this_turn = !self.config.disable_thinking && !state.thinking_off_now;
-        let accounting = ContextAccounting::for_request(
-            &prepared_messages,
-            state.tools_schema.as_ref().filter(|_| !state.rescue_turn),
-            &state.token_counter,
-            &state.semantic_accounting,
-            self.config.context_tokens(),
-            if thinking_this_turn {
-                self.config.effective_max_tokens()
-            } else {
-                self.config.max_tokens.max(1)
-            },
-        );
+        let reserve = if thinking_this_turn {
+            self.config.effective_max_tokens()
+        } else {
+            self.config.max_tokens.max(1)
+        };
+        let account = |messages: &[ChatMessage]| {
+            ContextAccounting::for_request(
+                messages,
+                state.tools_schema.as_ref().filter(|_| !state.rescue_turn),
+                &state.token_counter,
+                &state.semantic_accounting,
+                self.config.context_tokens(),
+                reserve,
+            )
+        };
+        // The history was planned without the carried thinking; when it does
+        // not fit, the oldest thinking goes first.
+        let mut accounting = account(&prepared_messages);
+        while !accounting.fits_context && drop_oldest_reasoning(&mut prepared_messages) {
+            accounting = account(&prepared_messages);
+        }
         state.thinking_off_now = false;
 
         Ok(PreparedTurnRequest {

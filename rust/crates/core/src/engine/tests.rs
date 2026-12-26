@@ -5190,3 +5190,17 @@ async fn cancelling_an_unclear_task_asks_instead_and_the_reply_goes_through() {
     }
     assert!(store.get_scheduled_task(&ids[0]).unwrap().unwrap().enabled);
 }
+
+#[test]
+fn the_oldest_thinking_is_dropped_first() {
+    let mut old = ChatMessage::assistant("a");
+    old.reasoning_content = Some("old".to_string());
+    let mut new = ChatMessage::assistant("b");
+    new.reasoning_content = Some("new".to_string());
+    let mut messages = vec![ChatMessage::user("q"), old, new];
+    assert!(helpers::drop_oldest_reasoning(&mut messages));
+    assert_eq!(messages[1].reasoning_content, None);
+    assert_eq!(messages[2].reasoning_content.as_deref(), Some("new"));
+    assert!(helpers::drop_oldest_reasoning(&mut messages));
+    assert!(!helpers::drop_oldest_reasoning(&mut messages));
+}

@@ -365,6 +365,14 @@ pub(super) fn attach_tool_turn_reasoning(
     }
 }
 
+/// Remove the oldest carried thinking. `false` when none is left.
+pub(super) fn drop_oldest_reasoning(messages: &mut [ChatMessage]) -> bool {
+    messages
+        .iter_mut()
+        .find_map(|message| message.reasoning_content.take())
+        .is_some()
+}
+
 /// Read each message's attachments into content parts for the outgoing
 /// request. A file that has gone missing is sent as its placeholder instead,
 /// so the model is never told about media it does not get.
