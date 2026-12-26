@@ -6,7 +6,6 @@ mod stream_parser;
 mod turn_loop;
 
 use crate::process::ProcessRegistry;
-pub use client::INFERENCE_TIMEOUT;
 pub(crate) use client::{
     format_host_port, inference_client, is_loopback_host, read_inference_response_body,
     send_inference_request, streaming_inference_client,
@@ -114,7 +113,7 @@ pub struct InferenceEngine {
 impl InferenceEngine {
     /// Initialize the inference engine and ensure llama-server is healthy.
     pub async fn load(config: &PivonConfig) -> Result<Self> {
-        let client = streaming_inference_client()?;
+        let client = streaming_inference_client(config)?;
         let health_client = inference_client(std::time::Duration::from_secs(2))?;
 
         let global_registry = ProcessRegistry::global();
@@ -140,7 +139,7 @@ impl InferenceEngine {
         if ProcessRegistry::global().lifecycle_state() != crate::process::LifecycleState::Ready {
             return Ok(None);
         }
-        let client = streaming_inference_client()?;
+        let client = streaming_inference_client(config)?;
         Ok(Some(Self {
             client,
             config: config.clone(),
@@ -258,7 +257,7 @@ impl InferenceEngine {
     #[doc(hidden)]
     pub fn with_test_http_transport(config: &PivonConfig) -> Result<Self> {
         Ok(Self {
-            client: streaming_inference_client()?,
+            client: streaming_inference_client(config)?,
             config: config.clone(),
         })
     }

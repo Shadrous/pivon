@@ -728,3 +728,79 @@ fn a_small_overflow_shortens_the_reply_and_a_large_one_still_fails() {
     assert!(!accounting.fits_context);
     assert_eq!(accounting.generation_reserve, 4_096);
 }
+
+/// The tool results shown after each step of one long request.
+fn results_after_each_step(steps: usize, lines: usize) -> Vec<Vec<String>> {
+    let budget = ContextBudget::new(8192, 2048);
+    let counter = TokenCounter::new("127.0.0.1", 9);
+    let mut history = vec![record("latest", "user", "fix it", None, None, None)];
+    (0..steps)
+        .map(|step| {
+            let id = format!("call{step}");
+            let calls = serde_json::to_string(&vec![ToolCall {
+                id: id.clone(),
+                call_type: "function".to_string(),
+                function: crate::engine::FunctionCall {
+                    name: "read_file".to_string(),
+                    arguments: "{}".to_string(),
+                },
+            }])
+            .unwrap();
+            history.push(record(&id, "assistant", "", None, Some(calls), None));
+            history.push(record(
+                &format!("{step:08}-result"),
+                "tool",
+                &format!("line {step}\n").repeat(lines),
+                Some(&id),
+                None,
+                Some("read_file"),
+            ));
+            let assembled = SlidingWindow::assemble_with_explicit_memories(AssemblyInput {
+                system_prompt: "system",
+                injected_memory: &InjectedMemory::new(),
+                summaries: &[],
+                branch_messages: &history,
+                budget: &budget,
+                token_counter: &counter,
+                tools_schema: None,
+                session_id: "",
+                project_root: None,
+                explicit_memories: &[],
+                model_input: &ModelInput::default(),
+            })
+            .unwrap();
+            assert!(assembled.accounting.fits_context);
+            let results: Vec<String> = assembled
+                .messages
+                .into_iter()
+                .filter(|message| message.role == MessageRole::Tool)
+                .map(|message| message.content.unwrap())
+                .collect();
+            assert_eq!(results.len(), step + 1, "no call is dropped");
+            results
+        })
+        .collect()
+}
+
+#[test]
+fn results_stay_in_full_while_there_is_room() {
+    let steps = results_after_each_step(8, 60);
+    assert!(steps
+        .last()
+        .unwrap()
+        .iter()
+        .all(|result| !super::super::ledger::is_pointer(result)));
+}
+
+#[test]
+fn most_steps_only_add_to_the_end_of_the_prompt() {
+    let steps = results_after_each_step(30, 200);
+    let rewrites = steps
+        .windows(2)
+        .filter(|pair| !pair[1].starts_with(&pair[0]))
+        .count();
+    assert!((1..=10).contains(&rewrites), "{rewrites} of 29 steps");
+    for results in &steps {
+        assert!(!super::super::ledger::is_pointer(results.last().unwrap()));
+    }
+}

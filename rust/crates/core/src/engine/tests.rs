@@ -4576,6 +4576,83 @@ async fn empty_final_answer_triggers_one_rescue_turn_then_falls_back() {
     assert_eq!(reply, UNFINISHED_ANSWER);
 }
 
+/// A model that says nothing between two tool calls is asked to go on with its
+/// tools, not made to answer.
+#[tokio::test]
+async fn an_empty_reply_in_the_middle_of_the_work_keeps_the_tools() {
+    ProcessRegistry::global().mark_ready_for_test().await;
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let call = |id: &str| {
+        json!({"choices": [{"delta": {"tool_calls": [{
+            "index": 0, "id": id, "type": "function",
+            "function": {"name": "page_reader", "arguments": format!("{{\"page\":\"{id}\"}}")}
+        }]}}]})
+    };
+    let empty = json!({"choices": [{"delta": {"content": ""}, "finish_reason": "stop"}]});
+    let answer = json!({"choices": [{"delta": {"content": "Done."}}]});
+    let replies = [call("call_1"), empty, call("call_2"), answer];
+    let requests = tokio::spawn(async move {
+        let mut requests = Vec::new();
+        for reply in replies {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            requests.push(read_json_request(&mut socket).await);
+            let sse = format!("data: {reply}\n\ndata: [DONE]\n\n");
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                sse.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        }
+        requests
+    });
+    let engine = InferenceEngine {
+        client: reqwest::Client::new(),
+        config: PivonConfig {
+            server_host: "127.0.0.1".to_string(),
+            server_port: port,
+            disable_thinking: true,
+            ..PivonConfig::default()
+        },
+    };
+    let mut dispatcher = ToolDispatcher::new();
+    dispatcher.register(Arc::new(ReadOnlyNamedTool("page_reader", "Read a page")));
+    let mut messages = vec![ChatMessage::user("Read both pages")];
+    let reply = engine
+        .execute_turn(
+            TurnRequest::new(&mut messages, &dispatcher),
+            TurnHooks::new(|_, _, _| async { true }, |_| Ok(())),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply, "Done.");
+
+    let requests = requests.await.unwrap();
+    let last = |request: &Value| {
+        let sent = request["messages"].as_array().unwrap();
+        sent.last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert!(requests[2].get("tools").is_some());
+    assert!(last(&requests[2]).ends_with(helpers::EMPTY_REPLY_NOTE));
+    assert!(!last(&requests[3]).contains(helpers::EMPTY_REPLY_NOTE));
+}
+
+#[test]
+fn a_local_engine_gets_time_to_read_a_full_context() {
+    use crate::engines::EngineKind;
+    let mut config = PivonConfig {
+        context_length: 20_000,
+        ..PivonConfig::default()
+    };
+    config.engine.kind = EngineKind::OpenaiCompatible;
+    assert_eq!(client::silence_limit(&config).as_secs(), 150);
+    config.engine.kind = EngineKind::LlamaCpp;
+    assert_eq!(client::silence_limit(&config).as_secs(), 1_150);
+}
+
 /// A forced answer that is only a tool call is asked for again with the
 /// findings as plain text: no call is left in the request to copy.
 #[tokio::test]
@@ -4969,7 +5046,10 @@ fn file_reply_reminder_keeps_the_result_and_user_request_intact() {
     ];
     let mut request = original.clone();
     wrap_untrusted_tool_outputs(&mut request);
-    remind_file_reply_format(&mut request);
+    remind_file_reply_format(
+        &mut request,
+        &std::collections::HashSet::from(["read1".to_string()]),
+    );
     assert_eq!(request[0].content, original[0].content);
     assert_eq!(original[1].content.as_deref(), Some("id,ref\n1,009"));
     let output = request[1].content.as_deref().unwrap();
@@ -4977,16 +5057,19 @@ fn file_reply_reminder_keeps_the_result_and_user_request_intact() {
 }
 
 #[test]
-fn file_reply_reminder_never_targets_old_reads_or_other_messages() {
-    for last in [
-        ChatMessage::user("Explain it"),
+fn file_reply_reminder_stays_on_its_read_and_touches_nothing_else() {
+    let mut request = vec![
+        ChatMessage::tool("earlier message", "read0", "read_file"),
+        ChatMessage::tool("this request", "read1", "read_file"),
         ChatMessage::tool("result", "other", "compute"),
-    ] {
-        let mut request = vec![ChatMessage::tool("old", "read1", "read_file"), last];
-        remind_file_reply_format(&mut request);
-        assert_eq!(request[0].content.as_deref(), Some("old"));
-        assert!(!request[1].content.as_ref().unwrap().contains("value alone"));
-    }
+    ];
+    remind_file_reply_format(
+        &mut request,
+        &std::collections::HashSet::from(["read1".to_string()]),
+    );
+    assert_eq!(request[0].content.as_deref(), Some("earlier message"));
+    assert!(request[1].content.as_ref().unwrap().contains("value alone"));
+    assert_eq!(request[2].content.as_deref(), Some("result"));
 }
 
 /// Answer one request with `body`, then return what the user saw and the result.
@@ -5192,16 +5275,32 @@ async fn cancelling_an_unclear_task_asks_instead_and_the_reply_goes_through() {
 
 #[test]
 fn the_oldest_thinking_is_dropped_first() {
-    let mut old = ChatMessage::assistant("a");
-    old.reasoning_content = Some("old".to_string());
-    let mut new = ChatMessage::assistant("b");
-    new.reasoning_content = Some("new".to_string());
+    let turn = |id: &str, thinking: &str| {
+        let mut message = ChatMessage::assistant("");
+        message.reasoning_content = Some(thinking.to_string());
+        message.tool_calls = Some(vec![ToolCall {
+            id: id.to_string(),
+            call_type: "function".to_string(),
+            function: FunctionCall {
+                name: "read_file".to_string(),
+                arguments: "{}".to_string(),
+            },
+        }]);
+        message
+    };
+    let (old, new) = (turn("a", "old"), turn("b", "new"));
     let mut messages = vec![ChatMessage::user("q"), old, new];
-    assert!(helpers::drop_oldest_reasoning(&mut messages));
+    assert_eq!(
+        helpers::drop_oldest_reasoning(&mut messages).as_deref(),
+        Some("a")
+    );
     assert_eq!(messages[1].reasoning_content, None);
     assert_eq!(messages[2].reasoning_content.as_deref(), Some("new"));
-    assert!(helpers::drop_oldest_reasoning(&mut messages));
-    assert!(!helpers::drop_oldest_reasoning(&mut messages));
+    assert_eq!(
+        helpers::drop_oldest_reasoning(&mut messages).as_deref(),
+        Some("b")
+    );
+    assert_eq!(helpers::drop_oldest_reasoning(&mut messages), None);
 }
 
 #[tokio::test]

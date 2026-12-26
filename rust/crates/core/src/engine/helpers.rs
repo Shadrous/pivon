@@ -1,8 +1,7 @@
-use super::client::INFERENCE_TIMEOUT;
 use super::protocol::{ChatMessage, MessageRole, ToolCall};
 use crate::tool_dispatch::ToolDispatcher;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use tracing::info;
 
 /// Tighten OpenAI tool parameter schemas for `llama.cpp`'s lazy tool-call
@@ -194,16 +193,17 @@ pub(super) fn engine_error_message(error: &serde_json::Value) -> String {
 }
 
 /// What the user sees when the engine's stream broke off.
-pub(super) fn stream_failure_message(error: &str) -> String {
+pub(super) fn stream_failure_message(error: &str, silence_limit: std::time::Duration) -> String {
     format!(
         "The model's reply broke off before it finished ({error}). If it went quiet for {} s, the engine may be overloaded; please try again.",
-        INFERENCE_TIMEOUT.as_secs()
+        silence_limit.as_secs()
     )
 }
 
 pub(super) const ANSWER_FROM_FINDINGS: &str = "[No tools are available for the rest of this message. Answer the user now in plain text from the results above, and say plainly what you could not find or do. An action happened only if a result above confirms it; otherwise say it was not done.]";
 pub(super) const FORCED_ANSWER_NOTE: &str = "[No further tool calls are allowed for this request. Answer from what you found above, and say plainly what is missing.]";
 pub(super) const ANSWER_IN_TEXT: &str = "[Your previous draft was a tool call written as text, which cannot run. Answer the user directly in plain text now.]";
+pub(super) const EMPTY_REPLY_NOTE: &str = "[Your last reply was empty. If the task is not finished, make the next tool call now; otherwise answer the user in plain text.]";
 pub(super) const ATTACHED_FILES_NOTE: &str =
     "[The user attached file(s) to this message. Inspect the attached content directly.]";
 
@@ -255,11 +255,18 @@ pub(super) fn ask_with_findings(messages: &mut Vec<ChatMessage>, note: &str) {
     text.push_str(note);
 }
 
-/// Keep the reminder outside untrusted file data and out of persisted history.
-pub(super) fn remind_file_reply_format(messages: &mut [ChatMessage]) {
-    if let Some(last) = messages.last_mut() {
-        if last.role == MessageRole::Tool && last.name.as_deref() == Some("read_file") {
-            if let Some(content) = last.content.as_mut() {
+/// Add the reminder to each read in `reads` (call ids), outside untrusted file
+/// data and out of persisted history. It stays on a read in the later steps of
+/// the request, so the prompt before the newest result does not change.
+pub(super) fn remind_file_reply_format(messages: &mut [ChatMessage], reads: &HashSet<String>) {
+    for message in messages.iter_mut() {
+        let reminded = message.role == MessageRole::Tool
+            && message
+                .tool_call_id
+                .as_ref()
+                .is_some_and(|id| reads.contains(id));
+        if reminded {
+            if let Some(content) = message.content.as_mut() {
                 content.push_str("\n\nReply in the language of the user's message and answer every part of it, in sentences unless they asked for another format. If they asked for only a value and you found it, reply with that value alone, without a label, Markdown or explanation.");
             }
         }
@@ -365,12 +372,14 @@ pub(super) fn attach_tool_turn_reasoning(
     }
 }
 
-/// Remove the oldest carried thinking. `false` when none is left.
-pub(super) fn drop_oldest_reasoning(messages: &mut [ChatMessage]) -> bool {
-    messages
-        .iter_mut()
-        .find_map(|message| message.reasoning_content.take())
-        .is_some()
+/// Remove the oldest carried thinking. Returns the call it belonged to, or
+/// `None` when none is left.
+pub(super) fn drop_oldest_reasoning(messages: &mut [ChatMessage]) -> Option<String> {
+    messages.iter_mut().find_map(|message| {
+        message.reasoning_content.take()?;
+        let call = message.tool_calls.as_ref()?.first()?;
+        Some(call.id.clone())
+    })
 }
 
 /// Read each message's attachments into content parts for the outgoing

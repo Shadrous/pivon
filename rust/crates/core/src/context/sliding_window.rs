@@ -279,7 +279,7 @@ impl SlidingWindow {
                 .iter()
                 .position(|unit| unit.start <= message_index && message_index < unit.end)
         });
-        let sized_unit_tokens = |unit: HistoryUnit, keep_media: bool, shorten: bool| {
+        let size_of = |unit: HistoryUnit, keep_media: bool, shorten: bool| {
             Self::unit_tokens(
                 unit,
                 working_messages,
@@ -289,10 +289,8 @@ impl SlidingWindow {
                 shorten,
             )
         };
-        let unit_tokens =
-            |unit: HistoryUnit, keep_media: bool| sized_unit_tokens(unit, keep_media, false);
         let mandatory_tokens = mandatory_unit
-            .map(|unit_index| unit_tokens(history_units[unit_index], true))
+            .map(|unit_index| size_of(history_units[unit_index], true, false))
             .unwrap_or_default();
 
         // Reserve enough room for the latest user unit and the full generation
@@ -353,7 +351,13 @@ impl SlidingWindow {
         // before old text.
         let mut selected_units = vec![false; history_units.len()];
         let mut keep_media = vec![false; history_units.len()];
-        let mut shortened = vec![false; history_units.len()];
+        let mut shortened = Self::units_to_shorten(
+            &history_units,
+            mandatory_unit,
+            latest_user_index.unwrap_or(working_messages.len()),
+            working_budget.saturating_sub(mandatory_tokens),
+            |unit, shorten| size_of(unit, false, shorten),
+        );
         let mut accumulated_tokens = 0;
 
         // Reserve the latest user prompt before considering optional history.
@@ -361,15 +365,14 @@ impl SlidingWindow {
         // by the current prompt when reopening a session mid-turn.
         if let Some(unit_index) = mandatory_unit {
             let unit = history_units[unit_index];
-            let unit_tokens = unit_tokens(unit, true);
-            if !unit.complete || unit_tokens > working_budget {
+            if !unit.complete || mandatory_tokens > working_budget {
                 anyhow::bail!(
                     "Context capacity exceeded: the current user prompt cannot fit in the configured request budget"
                 );
             }
             selected_units[unit_index] = true;
             keep_media[unit_index] = true;
-            accumulated_tokens = unit_tokens;
+            accumulated_tokens = mandatory_tokens;
         }
 
         for unit_index in (0..history_units.len()).rev() {
@@ -382,7 +385,7 @@ impl SlidingWindow {
                 continue;
             }
 
-            let unit_tokens = unit_tokens(unit, false);
+            let unit_tokens = size_of(unit, false, shortened[unit_index]);
             let is_after_mandatory = mandatory_unit.is_some_and(|mandatory| unit_index > mandatory);
             if accumulated_tokens + unit_tokens <= working_budget {
                 selected_units[unit_index] = true;
@@ -391,7 +394,7 @@ impl SlidingWindow {
                 // A tool result too large for the room left becomes a pointer
                 // the model can read in parts. Dropping the call would make
                 // the model repeat it.
-                let pointer_tokens = sized_unit_tokens(unit, false, true);
+                let pointer_tokens = size_of(unit, false, true);
                 if accumulated_tokens + pointer_tokens <= working_budget {
                     selected_units[unit_index] = true;
                     shortened[unit_index] = true;
@@ -405,11 +408,12 @@ impl SlidingWindow {
         }
 
         for unit_index in (0..history_units.len()).rev() {
-            if !selected_units[unit_index] || keep_media[unit_index] || shortened[unit_index] {
+            if !selected_units[unit_index] || keep_media[unit_index] {
                 continue;
             }
             let unit = history_units[unit_index];
-            let extra = unit_tokens(unit, true).saturating_sub(unit_tokens(unit, false));
+            let shorten = shortened[unit_index];
+            let extra = size_of(unit, true, shorten).saturating_sub(size_of(unit, false, shorten));
             if extra > 0 && accumulated_tokens + extra <= working_budget {
                 keep_media[unit_index] = true;
                 accumulated_tokens += extra;
@@ -420,15 +424,10 @@ impl SlidingWindow {
             if !selected_units[unit_index] {
                 continue;
             }
-            for (message_index, message) in
-                working_messages[unit.start..unit.end].iter().enumerate()
-            {
-                let absolute_index = unit.start + message_index;
-                let is_recent = !shortened[unit_index]
-                    && working_messages.len().saturating_sub(1) - absolute_index < 4;
+            for message in &working_messages[unit.start..unit.end] {
                 final_messages.push(Self::convert_record_to_chat_message(
                     message,
-                    is_recent,
+                    shortened[unit_index],
                     model_input,
                     keep_media[unit_index],
                 ));
@@ -506,6 +505,58 @@ impl SlidingWindow {
             messages_to_compact,
             accounting,
         })
+    }
+
+    /// Which units show their long tool results as pointers.
+    ///
+    /// Before the latest user message (`latest_user`), all but the last few
+    /// messages. After it, results stay in full while there is room; then the
+    /// oldest are shortened together until the rest fills half of it. The
+    /// steps in between only add to the end of the prompt, so the engine does
+    /// not read all of it again. The answer depends only on the history, so
+    /// every step finds the same one.
+    fn units_to_shorten(
+        units: &[HistoryUnit],
+        latest_unit: Option<usize>,
+        latest_user: usize,
+        room: usize,
+        size: impl Fn(HistoryUnit, bool) -> usize,
+    ) -> Vec<bool> {
+        const RECENT_MESSAGES: usize = 3;
+        let first_current = latest_unit.map_or(units.len(), |index| index + 1);
+        let mut shorten: Vec<bool> = units
+            .iter()
+            .enumerate()
+            .map(|(index, unit)| index < first_current && unit.end + RECENT_MESSAGES <= latest_user)
+            .collect();
+        let earlier: usize = units[..first_current]
+            .iter()
+            .enumerate()
+            .filter(|(index, unit)| unit.complete && Some(*index) != latest_unit)
+            .map(|(index, unit)| size(*unit, shorten[index]))
+            .sum();
+        // Earlier exchanges keep their place, up to half of the room.
+        let room = room.saturating_sub(earlier).max(room / 2);
+        let mut used = 0;
+        let mut oldest_full = first_current;
+        for newest in first_current..units.len() {
+            if !units[newest].complete {
+                continue;
+            }
+            used += size(units[newest], false);
+            if used <= room {
+                continue;
+            }
+            while oldest_full < newest && used > room / 2 {
+                if units[oldest_full].complete {
+                    shorten[oldest_full] = true;
+                    used = used.saturating_sub(size(units[oldest_full], false))
+                        + size(units[oldest_full], true);
+                }
+                oldest_full += 1;
+            }
+        }
+        shorten
     }
 
     fn history_units(branch_messages: &[MessageRecord]) -> Vec<HistoryUnit> {
@@ -589,10 +640,9 @@ impl SlidingWindow {
     ) -> usize {
         (unit.start..unit.end)
             .map(|index| {
-                let is_recent = !shorten && branch_messages.len().saturating_sub(1) - index < 4;
                 let message = Self::convert_record_to_chat_message(
                     &branch_messages[index],
-                    is_recent,
+                    shorten,
                     model_input,
                     keep_media,
                 );
@@ -671,12 +721,12 @@ impl SlidingWindow {
     }
 
     /// Convert a SQLite MessageRecord into a runtime ChatMessage, applying
-    /// smart tool truncation to older turns. Attachments the model reads are
+    /// a pointer in place of a long tool result when `shorten`. Attachments the model reads are
     /// kept as media when `keep_media`; the rest become text placeholders
     /// ahead of the message text.
     fn convert_record_to_chat_message(
         rec: &MessageRecord,
-        is_recent: bool,
+        shorten: bool,
         model_input: &ModelInput,
         keep_media: bool,
     ) -> ChatMessage {
@@ -688,7 +738,7 @@ impl SlidingWindow {
         };
 
         let mut content = rec.content.clone().map(|text| {
-            if !is_recent && role == MessageRole::Tool && text.len() > 400 {
+            if shorten && role == MessageRole::Tool && text.len() > 400 {
                 let tool_name = rec.name.as_deref().unwrap_or("tool");
                 super::ledger::pointerize_tool_output(&rec.id, tool_name, &text)
             } else {

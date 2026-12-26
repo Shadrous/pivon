@@ -1,3 +1,4 @@
+use crate::config::PivonConfig;
 use anyhow::{Context, Result};
 use futures_util::StreamExt;
 use std::time::Duration;
@@ -42,14 +43,26 @@ pub(super) fn inference_redirect_policy() -> reqwest::redirect::Policy {
 /// streamed data, for this long fails the request. A turn that keeps
 /// streaming is never cut off, because a deep thinking turn of several
 /// thousand tokens can take minutes on a small laptop or a shared engine.
-pub const INFERENCE_TIMEOUT: Duration = Duration::from_secs(150);
+///
+/// An engine is silent while it reads the prompt. One on this computer gets
+/// time to read a full context at the pace of a slow laptop.
+pub(crate) fn silence_limit(config: &PivonConfig) -> Duration {
+    const BASE_SECS: u64 = 150;
+    const SLOW_READ_TOKENS_PER_SEC: u64 = 20;
+    let reading = if config.engine.kind.is_managed() {
+        config.context_tokens() as u64 / SLOW_READ_TOKENS_PER_SEC
+    } else {
+        0
+    };
+    Duration::from_secs(BASE_SECS + reading)
+}
 
-/// Client for streamed chat: [`INFERENCE_TIMEOUT`] applies to silence, not
-/// to the whole response.
-pub(crate) fn streaming_inference_client() -> Result<reqwest::Client> {
+/// Client for streamed chat: [`silence_limit`] applies to silence, not to the
+/// whole response.
+pub(crate) fn streaming_inference_client(config: &PivonConfig) -> Result<reqwest::Client> {
     client_builder()
         .connect_timeout(Duration::from_secs(10))
-        .read_timeout(INFERENCE_TIMEOUT)
+        .read_timeout(silence_limit(config))
         .build()
         .map_err(Into::into)
 }

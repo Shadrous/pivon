@@ -6,8 +6,8 @@ use super::helpers::{
     ensure_unique_tool_call_ids, is_deterministic_retryable_tool_error, offers_tool,
     record_learned_recovery, repair_tool_call_arguments, stream_failure_message,
     wrap_untrusted_tool_outputs, ANSWER_FROM_FINDINGS, ANSWER_IN_TEXT, ATTACHED_FILES_NOTE,
-    CITED_WITHOUT_SEARCH, ENGINE_ERROR_TEXT, FORCED_ANSWER_NOTE, INVALID_ARGUMENTS,
-    SEARCH_BEFORE_CITING, STOPPED_ANSWER, UNFINISHED_ANSWER,
+    CITED_WITHOUT_SEARCH, EMPTY_REPLY_NOTE, ENGINE_ERROR_TEXT, FORCED_ANSWER_NOTE,
+    INVALID_ARGUMENTS, SEARCH_BEFORE_CITING, STOPPED_ANSWER, UNFINISHED_ANSWER,
 };
 use super::protocol::{
     record_request_built, ChatCompletionRequest, ChatMessage, ChatStreamChunk, ChatStreamTimings,
@@ -30,7 +30,7 @@ use anyhow::{Context, Result};
 use eventsource_stream::Eventsource;
 use pivon_memory::SourceEvidence;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
@@ -43,7 +43,8 @@ struct TurnLoopState {
     semantic_accounting: ContextAccounting,
     diagnostic: Option<Arc<NativeDiagnostic>>,
     searched_this_request: bool,
-    fresh_file_read: bool,
+    /// Reads that carry the reply-format reminder, by call id.
+    reminded_reads: HashSet<String>,
     request_sources: Vec<SourceEvidence>,
     numbered_sources: usize,
     loop_guard: crate::loop_guard::LoopGuard,
@@ -54,10 +55,14 @@ struct TurnLoopState {
     request_note: Option<&'static str>,
     selective_retry_used: bool,
     failed_tool_attempts: Vec<(String, Vec<String>, bool)>,
-    selective_retry_note: Option<String>,
+    retry_note: Option<String>,
     search_retry_used: bool,
     markup_retry_used: bool,
     rescue_turn: bool,
+    /// The model was asked to go on after an empty reply and has not called a
+    /// tool since.
+    empty_reply_retried: bool,
+    used_tools: bool,
     thinking_off_retry_used: bool,
     thinking_off_now: bool,
     failure_notes: HashMap<String, String>,
@@ -159,11 +164,7 @@ impl InferenceEngine {
                 )?;
                 state.offers_search = offers_tool(state.tools_schema.as_ref(), "search");
             }
-            let one_time = (
-                state.selective_retry_note.clone(),
-                state.fresh_file_read,
-                state.thinking_off_now,
-            );
+            let one_time = (state.retry_note.clone(), state.thinking_off_now);
             let mut prepared = self.prepare_turn_request(
                 turn,
                 messages,
@@ -185,11 +186,7 @@ impl InferenceEngine {
                 if let Some(refreshed) = (hooks.prepare_request)(headroom, messages)? {
                     state.plan_headroom = headroom;
                     state.semantic_accounting = refreshed;
-                    (
-                        state.selective_retry_note,
-                        state.fresh_file_read,
-                        state.thinking_off_now,
-                    ) = one_time;
+                    (state.retry_note, state.thinking_off_now) = one_time;
                     prepared = self.prepare_turn_request(
                         turn,
                         messages,
@@ -310,7 +307,7 @@ impl InferenceEngine {
             semantic_accounting: initial_accounting.unwrap_or_default(),
             diagnostic: runtime_diagnostic()?,
             searched_this_request: false,
-            fresh_file_read: false,
+            reminded_reads: HashSet::new(),
             request_sources: Vec::new(),
             numbered_sources: 0,
             loop_guard: crate::loop_guard::LoopGuard::new(),
@@ -321,10 +318,12 @@ impl InferenceEngine {
             request_note: None,
             selective_retry_used: false,
             failed_tool_attempts: Vec::new(),
-            selective_retry_note: None,
+            retry_note: None,
             search_retry_used: false,
             markup_retry_used: false,
             rescue_turn: false,
+            empty_reply_retried: false,
+            used_tools: false,
             thinking_off_retry_used: false,
             thinking_off_now: false,
             failure_notes: HashMap::new(),
@@ -390,12 +389,12 @@ impl InferenceEngine {
         if let Some(note) = state.request_note {
             append_to_latest_user_message(&mut prepared_messages, note);
         }
-        if let Some(note) = state.selective_retry_note.take() {
+        wrap_untrusted_tool_outputs(&mut prepared_messages);
+        if let Some(note) = state.retry_note.take() {
             append_to_latest_tool_or_user(&mut prepared_messages, &note);
         }
-        wrap_untrusted_tool_outputs(&mut prepared_messages);
-        if std::mem::take(&mut state.fresh_file_read) && !answer_now {
-            super::helpers::remind_file_reply_format(&mut prepared_messages);
+        if !answer_now {
+            super::helpers::remind_file_reply_format(&mut prepared_messages, &state.reminded_reads);
         }
         attach_failure_notes(&mut prepared_messages, &state.failure_notes);
         if state.rescue_turn {
@@ -433,10 +432,22 @@ impl InferenceEngine {
             )
         };
         // The history was planned without the carried thinking; when it does
-        // not fit, the oldest thinking goes first.
+        // not fit, the oldest thinking goes first. It goes for good and with
+        // some room to spare, so the next steps do not change the prompt again.
         let mut accounting = account(&prepared_messages);
-        while !accounting.fits_context && drop_oldest_reasoning(&mut prepared_messages) {
-            accounting = account(&prepared_messages);
+        let mut dropped = Vec::new();
+        if !accounting.fits_context {
+            let target = accounting.total_context - accounting.total_context / 8;
+            while accounting.request_total_tokens > target {
+                let Some(call_id) = drop_oldest_reasoning(&mut prepared_messages) else {
+                    break;
+                };
+                dropped.push(call_id);
+                accounting = account(&prepared_messages);
+            }
+        }
+        for call_id in dropped {
+            state.tool_turn_reasoning.remove(&call_id);
         }
         state.thinking_off_now = false;
 
@@ -769,7 +780,10 @@ impl InferenceEngine {
                 }
                 Err(e) => {
                     warn!("Error in event stream: {}", e);
-                    stream_error = Some(stream_failure_message(&e.to_string()));
+                    stream_error = Some(stream_failure_message(
+                        &e.to_string(),
+                        super::client::silence_limit(&self.config),
+                    ));
                     break;
                 }
             }
@@ -893,6 +907,8 @@ impl InferenceEngine {
             return Ok(None);
         };
 
+        state.empty_reply_retried = false;
+        state.used_tools = true;
         let msg_len_before_turn = messages.len();
         let reasoning = turn_reasoning.trim();
         if !reasoning.is_empty() && self.config.engine.kind.is_managed() {
@@ -1313,12 +1329,14 @@ impl InferenceEngine {
         }
 
         // Never encourage terse replies for a failed, denied or mixed batch.
-        state.fresh_file_read = !results.is_empty()
-            && results.iter().all(|r| {
-                r.tool_name == "read_file"
-                    && r.success
-                    && r.outcome == pivon_memory::ToolOutcomeStatus::VerifiedSuccess
-            });
+        let all_read = results.iter().all(|r| {
+            r.tool_name == "read_file"
+                && r.success
+                && r.outcome == pivon_memory::ToolOutcomeStatus::VerifiedSuccess
+        });
+        if let Some(last) = results.last().filter(|_| all_read) {
+            state.reminded_reads.insert(last.call_id.clone());
+        }
         let mut first_retry_summary: Option<(String, String)> = None;
         for result in results {
             let ToolExecutionRecord {
@@ -1431,7 +1449,7 @@ impl InferenceEngine {
                 code: "selective_n2_retry",
             })?;
             if let Some((tool_name, brief)) = first_retry_summary {
-                state.selective_retry_note = Some(format!(
+                state.retry_note = Some(format!(
                     "[Previous tool call to `{tool_name}` failed: {brief}. Re-check the arguments or use a different tool/approach.]"
                 ));
             }
@@ -1602,6 +1620,16 @@ impl InferenceEngine {
         }
 
         if final_content.trim().is_empty() {
+            // An empty reply in the middle of the work is not a wish to stop.
+            if state.used_tools && !prepared.answer_now && !state.empty_reply_retried {
+                info!("Model returned an empty reply between tool calls; asking it to go on");
+                on_event(ToolEngineEvent::Decision {
+                    code: "empty_reply_retry",
+                })?;
+                state.empty_reply_retried = true;
+                state.retry_note = Some(EMPTY_REPLY_NOTE.to_string());
+                return Ok(None);
+            }
             if !state.rescue_turn {
                 info!("Model returned an empty answer; triggering one rescue turn");
                 on_event(ToolEngineEvent::Decision {
