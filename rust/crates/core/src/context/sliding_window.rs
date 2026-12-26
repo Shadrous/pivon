@@ -287,18 +287,22 @@ impl SlidingWindow {
                 .iter()
                 .position(|unit| unit.start <= message_index && message_index < unit.end)
         });
-        let size_of = |unit: HistoryUnit, keep_media: bool, shorten: bool| {
-            Self::unit_tokens(
-                unit,
-                working_messages,
-                token_counter,
+        let message_tokens = |index: usize, keep_media: bool, shorten: bool| {
+            let message = &working_messages[index];
+            token_counter.estimate_message(&Self::convert_record_to_chat_message(
+                message,
+                shorten,
                 model_input,
                 keep_media,
-                shorten,
-            )
+            ))
         };
         let mandatory_tokens = mandatory_unit
-            .map(|unit_index| size_of(history_units[unit_index], true, false))
+            .map(|unit_index| {
+                let unit = history_units[unit_index];
+                (unit.start..unit.end)
+                    .map(|index| message_tokens(index, true, false))
+                    .sum()
+            })
             .unwrap_or_default();
 
         // Reserve enough room for the latest user unit and the full generation
@@ -359,6 +363,18 @@ impl SlidingWindow {
         // before old text.
         let mut selected_units = vec![false; history_units.len()];
         let mut keep_media = vec![false; history_units.len()];
+        let held_back = Self::held_back_results(
+            &history_units,
+            mandatory_unit,
+            working_messages,
+            working_budget.saturating_sub(mandatory_tokens),
+            |index, shorten| message_tokens(index, false, shorten),
+        );
+        let size_of = |unit: HistoryUnit, keep_media: bool, shorten: bool| -> usize {
+            (unit.start..unit.end)
+                .map(|index| message_tokens(index, keep_media, shorten || held_back[index]))
+                .sum()
+        };
         let views = Self::unit_views(
             &history_units,
             mandatory_unit,
@@ -436,10 +452,10 @@ impl SlidingWindow {
             if !selected_units[unit_index] {
                 continue;
             }
-            for message in &working_messages[unit.start..unit.end] {
+            for index in unit.start..unit.end {
                 final_messages.push(Self::convert_record_to_chat_message(
-                    message,
-                    shortened[unit_index],
+                    &working_messages[index],
+                    shortened[unit_index] || held_back[index],
                     model_input,
                     keep_media[unit_index],
                 ));
@@ -517,6 +533,44 @@ impl SlidingWindow {
             messages_to_compact,
             accounting,
         })
+    }
+
+    /// Results to show as pointers because the calls made in one step return
+    /// more than fits. The others stay in full: were all of them shortened, the
+    /// model would ask for all of them again and never see any.
+    fn held_back_results(
+        units: &[HistoryUnit],
+        latest_unit: Option<usize>,
+        messages: &[MessageRecord],
+        room: usize,
+        size: impl Fn(usize, bool) -> usize,
+    ) -> Vec<bool> {
+        let limit = room - room / 4;
+        let mut held_back = vec![false; messages.len()];
+        let first_current = latest_unit.map_or(units.len(), |index| index + 1);
+        for unit in units[first_current..].iter().filter(|unit| unit.complete) {
+            // The first message holds the calls; one result alone is handled
+            // when the units are chosen.
+            let results = unit.start + 1..unit.end;
+            if results.len() < 2
+                || (unit.start..unit.end)
+                    .map(|index| size(index, false))
+                    .sum::<usize>()
+                    <= limit
+            {
+                continue;
+            }
+            let mut used: usize = (unit.start..unit.end).map(|index| size(index, true)).sum();
+            for index in results {
+                let extra = size(index, false).saturating_sub(size(index, true));
+                if used + extra <= limit {
+                    used += extra;
+                } else {
+                    held_back[index] = true;
+                }
+            }
+        }
+        held_back
     }
 
     /// How each unit is shown.
@@ -661,27 +715,6 @@ impl SlidingWindow {
         }
 
         units
-    }
-
-    fn unit_tokens(
-        unit: HistoryUnit,
-        branch_messages: &[MessageRecord],
-        token_counter: &TokenCounter,
-        model_input: &ModelInput,
-        keep_media: bool,
-        shorten: bool,
-    ) -> usize {
-        (unit.start..unit.end)
-            .map(|index| {
-                let message = Self::convert_record_to_chat_message(
-                    &branch_messages[index],
-                    shorten,
-                    model_input,
-                    keep_media,
-                );
-                token_counter.estimate_message(&message)
-            })
-            .sum()
     }
 
     /// Format summary records into a concise, token-bounded prompt injection block.

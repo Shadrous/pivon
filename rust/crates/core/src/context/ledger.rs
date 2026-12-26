@@ -26,9 +26,13 @@ pub fn result_handle(message_id: &str) -> String {
 }
 
 /// Replace an older oversized tool output with a 1-line deterministic outline
-/// and a retrievable `#r<prefix>` handle.
+/// and a retrievable `#r<prefix>` handle. A result that was itself opened with
+/// `read_result` leads back to the original, not to a copy of it.
 pub fn pointerize_tool_output(message_id: &str, tool_name: &str, text: &str) -> String {
-    let handle = result_handle(message_id);
+    let handle = (tool_name == "read_result")
+        .then(|| opened_handle(text))
+        .flatten()
+        .unwrap_or_else(|| result_handle(message_id));
     let line_count = text.lines().count().max(1);
     let char_count = text.chars().count();
     let preview: String = text
@@ -42,6 +46,12 @@ pub fn pointerize_tool_output(message_id: &str, tool_name: &str, text: &str) -> 
     format!(
         "[{handle}: {tool_name} ({line_count} lines, {char_count} chars) — {preview}. Call read_result(id=\"{handle}\") for exact lines.]"
     )
+}
+
+/// The handle in the header `read_result` puts above what it returns.
+fn opened_handle(text: &str) -> Option<String> {
+    let handle = text.strip_prefix('[')?.split_once(" (")?.0;
+    handle.starts_with("#r").then(|| handle.to_owned())
 }
 
 /// Whether `text` is an outline made by [`pointerize_tool_output`].
@@ -460,6 +470,21 @@ mod tests {
             tool_outcome: outcome,
             scrubbed: false,
         }
+    }
+
+    #[test]
+    fn a_reopened_result_that_is_shortened_again_leads_to_the_original() {
+        let reopened = "[#r15fb7afd (read_file, lines 1-76 of 76)]\n   1 | # monday";
+        let pointer = pointerize_tool_output("ddc4e558-1", "read_result", reopened);
+        assert!(
+            pointer.contains("read_result(id=\"#r15fb7afd\")"),
+            "{pointer}"
+        );
+        let pointer = pointerize_tool_output("ddc4e558-1", "read_file", reopened);
+        assert!(
+            pointer.contains("read_result(id=\"#rddc4e558\")"),
+            "{pointer}"
+        );
     }
 
     #[test]

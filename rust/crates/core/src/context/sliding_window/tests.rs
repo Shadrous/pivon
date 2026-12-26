@@ -830,3 +830,75 @@ fn a_shortened_or_left_out_result_never_comes_back() {
         "the oldest calls are left out"
     );
 }
+
+#[test]
+fn a_batch_too_large_for_the_window_shows_the_results_that_fit() {
+    let budget = ContextBudget::new(8192, 2048);
+    let counter = TokenCounter::new("127.0.0.1", 9);
+    let calls: Vec<ToolCall> = (0..8)
+        .map(|file| ToolCall {
+            id: format!("call{file}"),
+            call_type: "function".to_string(),
+            function: crate::engine::FunctionCall {
+                name: "read_file".to_string(),
+                arguments: "{}".to_string(),
+            },
+        })
+        .collect();
+    let mut history = vec![
+        record("latest", "user", "read all files", None, None, None),
+        record(
+            "calls",
+            "assistant",
+            "",
+            None,
+            Some(serde_json::to_string(&calls).unwrap()),
+            None,
+        ),
+    ];
+    for file in 0..8 {
+        history.push(record(
+            &format!("{file:08}-result"),
+            "tool",
+            &format!("line {file}\n").repeat(500),
+            Some(&format!("call{file}")),
+            None,
+            Some("read_file"),
+        ));
+    }
+    let shown = |history: &[MessageRecord]| -> Vec<bool> {
+        let assembled = SlidingWindow::assemble_with_explicit_memories(AssemblyInput {
+            system_prompt: "system",
+            injected_memory: &InjectedMemory::new(),
+            summaries: &[],
+            branch_messages: history,
+            budget: &budget,
+            token_counter: &counter,
+            tools_schema: None,
+            session_id: "",
+            project_root: None,
+            explicit_memories: &[],
+            model_input: &ModelInput::default(),
+        })
+        .unwrap();
+        assert!(assembled.accounting.fits_context);
+        assembled
+            .messages
+            .iter()
+            .filter(|message| message.role == MessageRole::Tool)
+            .map(|message| message.content.as_deref().unwrap().starts_with("line"))
+            .collect()
+    };
+
+    let all = shown(&history);
+    assert_eq!(all.len(), 8, "every call keeps a result");
+    let full = all.iter().filter(|full| **full).count();
+    assert!((1..8).contains(&full), "{all:?}");
+    assert!(all[..full].iter().all(|full| *full), "the first ones stay");
+
+    // A small batch is not touched.
+    let few: Vec<ToolCall> = calls[..2].to_vec();
+    history[1].tool_calls_json = Some(serde_json::to_string(&few).unwrap());
+    history.truncate(4);
+    assert_eq!(shown(&history), [true, true]);
+}
