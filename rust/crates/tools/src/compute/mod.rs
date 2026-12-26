@@ -4,6 +4,7 @@
 
 mod date;
 mod decimal;
+mod eval;
 mod table;
 
 #[cfg(test)]
@@ -179,7 +180,7 @@ impl Tool for ComputeTool {
                     .get("precision")
                     .and_then(Value::as_u64)
                     .map(|p| p.min(9) as u8);
-                let result = decimal::eval_expression(expr, precision)?;
+                let result = eval::eval_expression(expr, precision)?;
                 Ok(serde_json::to_string(&json!({
                     "action": "eval",
                     "expression": expr,

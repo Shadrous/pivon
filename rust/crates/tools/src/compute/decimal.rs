@@ -1,10 +1,12 @@
-//! Exact fixed-point decimal arithmetic (`10^-9` scale) and recursive-descent
-//! expression evaluator with zero IEEE-754 floating-point drift.
+//! Exact fixed-point decimal arithmetic (`10^-9` scale) with zero IEEE-754
+//! floating-point drift.
 
 use anyhow::{bail, Context, Result};
 
 const SCALE: i128 = 1_000_000_000;
 const SCALE_DIGITS: usize = 9;
+/// Covers daily compounding over 27 years while keeping a power quick to work out.
+const MAX_EXPONENT: i128 = 10_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Decimal(i128);
@@ -188,6 +190,38 @@ impl Decimal {
         Ok(Self(self.0 % rhs.0))
     }
 
+    /// Raises to a whole power. A negative exponent is one over the positive
+    /// power, so `(1 + rate) ** -12` works as in loan formulas.
+    pub fn checked_pow(self, exponent: Self) -> Result<Self> {
+        let count = exponent.0 / SCALE;
+        if exponent.0 % SCALE != 0 || count.abs() > MAX_EXPONENT {
+            bail!(
+                "exponent {} must be a whole number from -{MAX_EXPONENT} to {MAX_EXPONENT}",
+                exponent.format(None)
+            );
+        }
+        let one = Self(SCALE);
+        // Below 1 the power runs out of decimals, so there the inverse goes first.
+        let invert_first = count < 0 && self.0.unsigned_abs() < SCALE as u128;
+        let base = if invert_first {
+            one.checked_div(self)?
+        } else {
+            self
+        };
+        let mut power = one;
+        for _ in 0..count.abs() {
+            power = power
+                .checked_mul(base)
+                .ok()
+                .context("the power is too large to calculate")?;
+        }
+        if count < 0 && !invert_first {
+            one.checked_div(power)
+        } else {
+            Ok(power)
+        }
+    }
+
     pub fn round(self, digits: u8) -> Result<Self> {
         if digits as usize >= SCALE_DIGITS {
             return Ok(self);
@@ -244,287 +278,5 @@ fn rounded_div(num: i128, den: i128) -> i128 {
         }
     } else {
         q
-    }
-}
-
-pub fn eval_expression(expression: &str, precision: Option<u8>) -> Result<String> {
-    let tokens = tokenize(expression)?;
-    if tokens.is_empty() {
-        bail!("expression cannot be empty");
-    }
-    let mut parser = Parser {
-        tokens: &tokens,
-        pos: 0,
-    };
-    let value = parser.parse_expr()?;
-    if parser.pos < parser.tokens.len() {
-        bail!(
-            "unexpected token near '{}'",
-            describe_token(&parser.tokens[parser.pos])
-        );
-    }
-    Ok(value.format(precision))
-}
-
-#[derive(Debug, Clone, PartialEq)]
-enum Token {
-    Number(Decimal),
-    Ident(String),
-    Plus,
-    Minus,
-    Star,
-    Slash,
-    Percent,
-    LParen,
-    RParen,
-    Comma,
-}
-
-fn describe_token(tok: &Token) -> String {
-    match tok {
-        Token::Number(d) => d.format(None),
-        Token::Ident(s) => s.clone(),
-        Token::Plus => "+".into(),
-        Token::Minus => "-".into(),
-        Token::Star => "*".into(),
-        Token::Slash => "/".into(),
-        Token::Percent => "%".into(),
-        Token::LParen => "(".into(),
-        Token::RParen => ")".into(),
-        Token::Comma => ",".into(),
-    }
-}
-
-fn tokenize(input: &str) -> Result<Vec<Token>> {
-    let mut tokens = Vec::new();
-    let bytes = input.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        let ch = input[i..].chars().next().unwrap();
-        if ch.is_whitespace() {
-            i += ch.len_utf8();
-            continue;
-        }
-        match ch {
-            '+' => {
-                tokens.push(Token::Plus);
-                i += 1;
-            }
-            '-' => {
-                tokens.push(Token::Minus);
-                i += 1;
-            }
-            '*' | '×' => {
-                tokens.push(Token::Star);
-                i += ch.len_utf8();
-            }
-            '/' | '÷' => {
-                tokens.push(Token::Slash);
-                i += ch.len_utf8();
-            }
-            '%' => {
-                tokens.push(Token::Percent);
-                i += 1;
-            }
-            '(' => {
-                tokens.push(Token::LParen);
-                i += 1;
-            }
-            ')' => {
-                tokens.push(Token::RParen);
-                i += 1;
-            }
-            ',' => {
-                tokens.push(Token::Comma);
-                i += 1;
-            }
-            '0'..='9' | '.' => {
-                let start = i;
-                while i < bytes.len()
-                    && (bytes[i].is_ascii_digit() || matches!(bytes[i], b'.' | b'_'))
-                {
-                    i += 1;
-                }
-                tokens.push(Token::Number(Decimal::parse(&input[start..i])?));
-            }
-            'a'..='z' | 'A'..='Z' | '_' => {
-                let start = i;
-                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                    i += 1;
-                }
-                tokens.push(Token::Ident(input[start..i].to_ascii_lowercase()));
-            }
-            _ => bail!("unsupported character '{ch}' in expression"),
-        }
-    }
-    Ok(tokens)
-}
-
-struct Parser<'a> {
-    tokens: &'a [Token],
-    pos: usize,
-}
-
-impl<'a> Parser<'a> {
-    fn peek(&self) -> Option<&Token> {
-        self.tokens.get(self.pos)
-    }
-
-    fn next(&mut self) -> Option<&Token> {
-        let tok = self.tokens.get(self.pos);
-        if tok.is_some() {
-            self.pos += 1;
-        }
-        tok
-    }
-
-    fn parse_expr(&mut self) -> Result<Decimal> {
-        let mut left = self.parse_term()?;
-        while let Some(op) = self.peek().cloned() {
-            match op {
-                Token::Plus => {
-                    self.next();
-                    left = left.checked_add(self.parse_term()?)?;
-                }
-                Token::Minus => {
-                    self.next();
-                    left = left.checked_sub(self.parse_term()?)?;
-                }
-                _ => break,
-            }
-        }
-        Ok(left)
-    }
-
-    fn parse_term(&mut self) -> Result<Decimal> {
-        let mut left = self.parse_unary()?;
-        while let Some(op) = self.peek().cloned() {
-            match op {
-                Token::Star => {
-                    self.next();
-                    left = left.checked_mul(self.parse_unary()?)?;
-                }
-                Token::Slash => {
-                    self.next();
-                    left = left.checked_div(self.parse_unary()?)?;
-                }
-                Token::Percent => {
-                    self.next();
-                    left = left.checked_rem(self.parse_unary()?)?;
-                }
-                _ => break,
-            }
-        }
-        Ok(left)
-    }
-
-    fn parse_unary(&mut self) -> Result<Decimal> {
-        match self.peek().cloned() {
-            Some(Token::Plus) => {
-                self.next();
-                self.parse_unary()
-            }
-            Some(Token::Minus) => {
-                self.next();
-                self.parse_unary()?.checked_neg()
-            }
-            _ => self.parse_primary(),
-        }
-    }
-
-    fn parse_primary(&mut self) -> Result<Decimal> {
-        match self.next().cloned() {
-            Some(Token::Number(val)) => {
-                // Support postfix percentage literal like `20%` -> `0.20` when NOT followed by primary.
-                // Wait: `%` in `10 % 3` is modulo! So treat `%` strictly as binary modulo operator,
-                // OR allow `round`/`0.20`. Keeping `%` unambiguously modulo avoids `10 % 3` surprises.
-                Ok(val)
-            }
-            Some(Token::LParen) => {
-                let inner = self.parse_expr()?;
-                match self.next() {
-                    Some(Token::RParen) => Ok(inner),
-                    _ => bail!("missing closing ')' in expression"),
-                }
-            }
-            Some(Token::Ident(name)) => {
-                if !matches!(self.peek(), Some(Token::LParen)) {
-                    bail!("unknown identifier '{name}' in expression");
-                }
-                self.next();
-                let mut args = Vec::new();
-                if !matches!(self.peek(), Some(Token::RParen)) {
-                    loop {
-                        args.push(self.parse_expr()?);
-                        match self.peek() {
-                            Some(Token::Comma) => {
-                                self.next();
-                            }
-                            Some(Token::RParen) => break,
-                            _ => bail!("expected ',' or ')' in call to {name}()"),
-                        }
-                    }
-                }
-                self.next();
-                eval_function(&name, &args)
-            }
-            Some(other) => bail!("unexpected token '{}'", describe_token(&other)),
-            None => bail!("unexpected end of expression"),
-        }
-    }
-}
-
-fn eval_function(name: &str, args: &[Decimal]) -> Result<Decimal> {
-    match name {
-        "abs" => {
-            if args.len() != 1 {
-                bail!("abs() expects 1 argument");
-            }
-            args[0].abs()
-        }
-        "round" => {
-            if args.is_empty() || args.len() > 2 {
-                bail!("round() expects 1 or 2 arguments");
-            }
-            let digits = if args.len() == 2 {
-                let d = args[1].format(None);
-                let parsed: u8 = d
-                    .parse()
-                    .with_context(|| format!("round() precision '{d}' must be 0..=9"))?;
-                parsed.min(SCALE_DIGITS as u8)
-            } else {
-                0
-            };
-            args[0].round(digits)
-        }
-        "min" => args
-            .iter()
-            .copied()
-            .min()
-            .context("min() requires at least 1 argument"),
-        "max" => args
-            .iter()
-            .copied()
-            .max()
-            .context("max() requires at least 1 argument"),
-        "sum" => {
-            let mut acc = Decimal::ZERO;
-            for &arg in args {
-                acc = acc.checked_add(arg)?;
-            }
-            Ok(acc)
-        }
-        "avg" => {
-            if args.is_empty() {
-                bail!("avg() requires at least 1 argument");
-            }
-            let mut acc = Decimal::ZERO;
-            for &arg in args {
-                acc = acc.checked_add(arg)?;
-            }
-            let count = Decimal::from_i64(args.len() as i64)?;
-            acc.checked_div(count)
-        }
-        _ => bail!("unknown function '{name}'; supported: abs, round, min, max, sum, avg"),
     }
 }
