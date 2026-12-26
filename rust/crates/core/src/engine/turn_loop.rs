@@ -482,6 +482,7 @@ impl InferenceEngine {
                 prepared.accounting.apply_prompt_count(input);
             }
         }
+        prepared.accounting.absorb_small_overflow();
         let accounting = &prepared.accounting;
         on_request(accounting.clone());
         if !accounting.fits_context {

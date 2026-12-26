@@ -707,3 +707,24 @@ fn a_result_too_large_for_the_window_becomes_a_pointer_not_a_missing_call() {
         .expect("the call and its result stay");
     assert!(result.contains("4000 lines") && result.contains("read_result(id="));
 }
+
+#[test]
+fn a_small_overflow_shortens_the_reply_and_a_large_one_still_fails() {
+    let mut accounting = ContextAccounting {
+        total_context: 11_264,
+        generation_reserve: 4_096,
+        ..Default::default()
+    };
+    accounting.apply_prompt_count(7_274);
+    assert!(!accounting.fits_context);
+    accounting.absorb_small_overflow();
+    assert!(accounting.fits_context);
+    assert_eq!(accounting.generation_reserve, 3_990);
+    assert_eq!(accounting.request_total_tokens, 11_264);
+
+    accounting.generation_reserve = 4_096;
+    accounting.apply_prompt_count(8_000);
+    accounting.absorb_small_overflow();
+    assert!(!accounting.fits_context);
+    assert_eq!(accounting.generation_reserve, 4_096);
+}

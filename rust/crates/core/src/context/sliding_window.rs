@@ -78,6 +78,18 @@ impl ContextAccounting {
         self.fits_context = self.request_total_tokens <= self.total_context;
     }
 
+    /// Notes added after the history was planned can overrun the window by a
+    /// few tokens. Take those from the reply, up to an eighth of it, instead
+    /// of failing the whole answer.
+    pub(crate) fn absorb_small_overflow(&mut self) {
+        let over = self.request_total_tokens.saturating_sub(self.total_context);
+        if over > 0 && over <= self.generation_reserve / 8 {
+            self.generation_reserve -= over;
+            self.request_total_tokens = self.total_context;
+            self.fits_context = true;
+        }
+    }
+
     /// Account for the exact messages and tool schema that are about to cross
     /// the HTTP boundary. `semantic` carries the summary/RAG partitions from
     /// context assembly; those blocks live inside the final system message.
