@@ -44,6 +44,11 @@ pub fn pointerize_tool_output(message_id: &str, tool_name: &str, text: &str) -> 
     )
 }
 
+/// Whether `text` is an outline made by [`pointerize_tool_output`].
+pub(crate) fn is_pointer(text: &str) -> bool {
+    text.starts_with("[#r") && text.contains("Call read_result(id=")
+}
+
 /// Build a compact, outcome-verified `[Session ledger]` directly from persisted
 /// tool-call and tool-result history (0 LLM calls).
 ///

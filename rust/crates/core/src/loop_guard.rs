@@ -15,7 +15,8 @@
 //! two different files or cancelling two tasks is never treated as a repeat.
 //! A successful change (a mutating call) forgets earlier reads, so listing
 //! tasks again after cancelling one still runs; repeating the same change
-//! is still a repeat.
+//! is still a repeat. A read whose result was since shortened to a pointer
+//! may run again a few times, because the model no longer has the text.
 //!
 //! Web searches are limited by usefulness rather than a flat count: models
 //! reword a query several times when the fact simply is not out there, and
@@ -39,6 +40,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
+use crate::engine::ChatMessage;
+
 /// Word overlap (Jaccard) at which two free-text arguments mean the same.
 const SIMILAR_TEXT: f64 = 0.6;
 /// Skipped repeats after which the next turn must answer without tools.
@@ -49,6 +52,9 @@ pub const UNPRODUCTIVE_SEARCHES: usize = 2;
 /// Searches allowed per request however productive they are; keeps a long
 /// question within the turn limit and the context window.
 pub const SEARCH_CEILING: usize = 8;
+
+/// Times one read may run again after its result left the context.
+const REREADS: usize = 3;
 
 #[derive(Debug, Default)]
 pub struct LoopGuard {
@@ -63,6 +69,8 @@ pub struct LoopGuard {
     failures: BTreeMap<(String, String), usize>,
     /// The tool the harness stopped retrying, with its last error line.
     gave_up: Option<(String, String)>,
+    /// Reads allowed again, one entry per time.
+    rereads: Vec<(String, Value)>,
 }
 
 #[derive(Debug)]
@@ -120,6 +128,25 @@ impl LoopGuard {
         Some(format!(
             "Not run: this repeats an earlier `{tool}` call in this conversation turn, which already succeeded. Its result is above. Do not call `{tool}` again for this; use that result and answer the user now."
         ))
+    }
+
+    /// Allow an earlier read again if `messages` no longer hold its full
+    /// result. Changes and web searches keep their own limits.
+    pub fn allow_lost_read(&mut self, tool: &str, arguments: &Value, messages: &[ChatMessage]) {
+        let is_same = |name: &str, args: &Value| name == tool && args == arguments;
+        let Some(index) = self
+            .succeeded
+            .iter()
+            .position(|seen| !seen.mutating && is_same(&seen.tool, &seen.arguments))
+        else {
+            return;
+        };
+        let reread = self.rereads.iter().filter(|(n, a)| is_same(n, a)).count();
+        if tool == "search" || reread >= REREADS || has_full_result(tool, arguments, messages) {
+            return;
+        }
+        self.succeeded.remove(index);
+        self.rereads.push((tool.to_string(), arguments.clone()));
     }
 
     /// Remember a call that ran. A successful change may make earlier reads
@@ -192,6 +219,30 @@ impl LoopGuard {
             )
         })
     }
+}
+
+/// Whether the result of this exact call is still in `messages` as text.
+fn has_full_result(tool: &str, arguments: &Value, messages: &[ChatMessage]) -> bool {
+    let ids: BTreeSet<&str> = messages
+        .iter()
+        .flat_map(|message| message.tool_calls.iter().flatten())
+        .filter(|call| {
+            call.function.name == tool
+                && serde_json::from_str::<Value>(&call.function.arguments)
+                    .is_ok_and(|args| args == *arguments)
+        })
+        .map(|call| call.id.as_str())
+        .collect();
+    messages.iter().any(|message| {
+        message
+            .tool_call_id
+            .as_deref()
+            .is_some_and(|id| ids.contains(id))
+            && message
+                .content
+                .as_deref()
+                .is_some_and(|text| !crate::context::ledger::is_pointer(text))
+    })
 }
 
 /// The page a search opens instead of searching, if its query holds a link.
@@ -666,5 +717,57 @@ mod tests {
         guard.begin_turn();
         assert_eq!(guard.check("search", &args), None);
         assert!(guard.check("search", &args).is_some());
+    }
+}
+
+#[cfg(test)]
+mod reread_tests {
+    use super::*;
+    use crate::context::ledger::pointerize_tool_output;
+    use crate::engine::{FunctionCall, ToolCall};
+    use serde_json::json;
+
+    fn history(result: &str) -> Vec<ChatMessage> {
+        let mut call = ChatMessage::assistant("");
+        call.tool_calls = Some(vec![ToolCall {
+            id: "c1".to_string(),
+            call_type: "function".to_string(),
+            function: FunctionCall {
+                name: "read_file".to_string(),
+                arguments: "{\"path\": \"a.py\"}".to_string(),
+            },
+        }]);
+        vec![call, ChatMessage::tool(result, "c1", "read_file")]
+    }
+
+    #[test]
+    fn a_read_runs_again_only_after_its_text_left_the_context() {
+        let args = json!({"path": "a.py"});
+        let mut guard = LoopGuard::new();
+        guard.record("read_file", &args, true, false);
+        guard.begin_turn();
+        guard.allow_lost_read("read_file", &args, &history("the text"));
+        assert!(guard.check("read_file", &args).is_some());
+
+        let pointer = pointerize_tool_output("abc01234", "read_file", "the text");
+        for _ in 0..REREADS {
+            guard.begin_turn();
+            guard.allow_lost_read("read_file", &args, &history(&pointer));
+            assert!(guard.check("read_file", &args).is_none());
+            guard.record("read_file", &args, true, false);
+        }
+        guard.begin_turn();
+        guard.allow_lost_read("read_file", &args, &history(&pointer));
+        assert!(guard.check("read_file", &args).is_some(), "bounded");
+    }
+
+    #[test]
+    fn a_change_is_never_repeated_because_its_result_was_shortened() {
+        let args = json!({"path": "a.py"});
+        let mut guard = LoopGuard::new();
+        guard.record("write_file", &args, true, true);
+        guard.begin_turn();
+        guard.allow_lost_read("write_file", &args, &[]);
+        assert!(guard.check("write_file", &args).is_some());
     }
 }

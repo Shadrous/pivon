@@ -984,6 +984,9 @@ impl InferenceEngine {
                 continue;
             }
 
+            state
+                .loop_guard
+                .allow_lost_read(&tool_name, &args_val, messages);
             if let Some(note) = state.loop_guard.check(&tool_name, &args_val) {
                 info!("Skipped a repeated '{}' call", tool_name);
                 on_event(ToolEngineEvent::Decision {
