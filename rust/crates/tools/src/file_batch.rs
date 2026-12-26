@@ -907,11 +907,18 @@ impl Tool for FileBatchTool {
                 // plan. Never silently re-plan against the current filesystem,
                 // otherwise a blocked preview could become executable after a
                 // later filesystem change without fresh approval.
-                handle.take(&plan_key).ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "file_batch refused: no approved staged plan exists for this invocation (preview failed, was blocked, or requires fresh approval)."
-                    )
-                })?
+                match handle.take(&plan_key) {
+                    Some(preview) => preview,
+                    None => {
+                        // Say why the plan cannot run, so the model can correct
+                        // the call. Planning reads the disk but changes nothing.
+                        let (ops, on_collision) = decode_batch_args(&args)?;
+                        plan_batch(&ops, self.path_policy.as_deref(), on_collision)?;
+                        bail!(
+                            "file_batch refused: no approved staged plan exists for this invocation. Call it again for a fresh approval."
+                        );
+                    }
+                }
             }
             None => {
                 let (ops, on_collision) = decode_batch_args(&args)?;
@@ -1359,12 +1366,23 @@ mod tests {
         );
         assert!(staged.is_none(), "blocked preview must not stage a plan");
 
+        // The refusal tells the model how to correct the call.
+        let tool = FileBatchTool::new(store, Some(policy), Some(plans));
+        let err = tool
+            .execute(args.clone())
+            .await
+            .expect_err("a colliding plan must not run");
+        assert!(err.to_string().contains("on_collision='rename'"), "{err}");
+        assert_eq!(
+            fs::read_to_string(root.join("archive/report.txt")).unwrap(),
+            "existing report\n"
+        );
+
         // Later filesystem change removes the colliding destination file.
         fs::remove_file(root.join("archive/report.txt")).unwrap();
 
         // Interactive dispatch (with `Some(plans)`) MUST still refuse execution
         // without a fresh approved preview!
-        let tool = FileBatchTool::new(store, Some(policy), Some(plans));
         let err = tool
             .execute(args)
             .await

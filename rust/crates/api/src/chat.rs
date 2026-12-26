@@ -1172,19 +1172,12 @@ pub(crate) async fn send_message_stream_to_emitter(
     let approval_path_policy = turn_path_policy;
     let approval_plans = approved_batch_plans.clone();
     let should_approve = move |call_id: String, tool_name: String, mut args: Value| {
-        let req_id = format!("{}:{}", stream_id, call_id);
-        let (tx, rx) = oneshot::channel();
-        {
-            let mut map = get_tool_approvals().lock().unwrap();
-            map.insert(req_id.clone(), tx);
-        }
-        let request_id_for_cleanup = req_id.clone();
-
         // For batch file operations, compute and freeze the exact resolved
         // preview (including collision detection and any resolved rename
         // destinations) BEFORE presenting the approval card so approval means
         // strictly what the user saw—never silently switching destinations.
         let mut staged_plan_key: Option<String> = None;
+        let mut cannot_run = false;
         if tool_name == "file_batch" {
             let plan_key = pivon_tools::file_batch::approval_plan_key(&args);
             let (preview_json, staged) = pivon_tools::file_batch::preview_file_batch_args(
@@ -1196,6 +1189,7 @@ pub(crate) async fn send_message_stream_to_emitter(
                 staged_plan_key = Some(plan_key);
             } else {
                 approval_plans.remove(&plan_key);
+                cannot_run = true;
             }
             if let Some(obj) = args.as_object_mut() {
                 obj.insert("resolved_preview".to_string(), preview_json);
@@ -1203,23 +1197,37 @@ pub(crate) async fn send_message_stream_to_emitter(
         }
 
         record_debug_tool(stream_id, &call_id, &tool_name, &args, None);
-        emit_event(
-            &approval_emitter,
-            StreamEvent::ToolApprovalRequired {
-                request_id: req_id,
-                tool_name,
-                arguments: args,
-            },
-        );
+        // A plan that cannot run has nothing to approve. Without a staged plan
+        // the tool changes nothing and tells the model what to correct.
+        let answer = (!cannot_run).then(|| {
+            let req_id = format!("{}:{}", stream_id, call_id);
+            let (tx, rx) = oneshot::channel();
+            get_tool_approvals()
+                .lock()
+                .unwrap()
+                .insert(req_id.clone(), tx);
+            emit_event(
+                &approval_emitter,
+                StreamEvent::ToolApprovalRequired {
+                    request_id: req_id.clone(),
+                    tool_name,
+                    arguments: args,
+                },
+            );
+            (req_id, rx)
+        });
 
         let cancel = tool_cancel.clone();
         let plans_for_cleanup = approval_plans.clone();
         async move {
+            let Some((req_id, rx)) = answer else {
+                return true;
+            };
             let approved = tokio::select! {
                 res = rx => res.unwrap_or(false),
                 _ = cancel.cancelled() => {
                     if let Ok(mut approvals) = get_tool_approvals().lock() {
-                        approvals.remove(&request_id_for_cleanup);
+                        approvals.remove(&req_id);
                     }
                     false
                 },
