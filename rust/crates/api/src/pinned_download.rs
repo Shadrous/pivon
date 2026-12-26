@@ -7,11 +7,12 @@
 use anyhow::{anyhow, bail, Context, Result};
 use reqwest::{header, Client, Response, StatusCode};
 use sha2::{Digest, Sha256};
+use std::io::SeekFrom;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
 
 /// Attempts in a row that may bring no new byte before giving up.
@@ -75,17 +76,20 @@ pub(crate) async fn fetch(
     network_allowed: &impl Fn() -> Result<()>,
     mut on_progress: impl FnMut(u64),
 ) -> Result<()> {
+    // Not append mode: Windows refuses to shorten a file opened that way.
+    // Reading the existing bytes leaves the position at the end.
     let mut output = tokio::fs::OpenOptions::new()
         .create(true)
+        .truncate(false)
         .read(true)
-        .append(true)
+        .write(true)
         .open(partial)
         .await
         .with_context(|| format!("cannot open partial file {}", partial.display()))?;
     let mut hasher = Sha256::new();
     let mut received = hash_existing(&mut output, &mut hasher, stop, &mut on_progress).await?;
     if received > file.bytes {
-        restart(&output, &mut hasher, &mut received).await?;
+        restart(&mut output, &mut hasher, &mut received).await?;
     }
 
     let mut idle_attempts = 0;
@@ -165,9 +169,17 @@ async fn hash_existing(
     }
 }
 
-async fn restart(output: &tokio::fs::File, hasher: &mut Sha256, received: &mut u64) -> Result<()> {
+async fn restart(
+    output: &mut tokio::fs::File,
+    hasher: &mut Sha256,
+    received: &mut u64,
+) -> Result<()> {
     output
         .set_len(0)
+        .await
+        .context("could not restart the partial file")?;
+    output
+        .seek(SeekFrom::Start(0))
         .await
         .context("could not restart the partial file")?;
     *hasher = Sha256::new();
@@ -396,6 +408,18 @@ mod tests {
             assert_eq!(server.await.unwrap(), [Some(40)]);
             std::fs::remove_file(partial).unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn a_partial_file_larger_than_the_download_starts_over() {
+        let body: Vec<u8> = (0..=255).collect();
+        let partial = partial_path();
+        std::fs::write(&partial, [9_u8; 300]).unwrap();
+        let (url, server) = flaky_server(body.clone(), vec![999], true).await;
+        run(&url, &body, &partial).await.unwrap();
+        assert_eq!(std::fs::read(&partial).unwrap(), body);
+        assert_eq!(server.await.unwrap(), [None]);
+        std::fs::remove_file(partial).unwrap();
     }
 
     #[tokio::test]
