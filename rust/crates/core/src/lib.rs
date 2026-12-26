@@ -8,6 +8,8 @@ pub mod engine_caps;
 pub mod engines;
 pub mod hardware;
 pub mod journal;
+#[cfg(test)]
+mod internet_test;
 pub mod learned_fixes;
 pub mod linked_page;
 pub mod loop_guard;

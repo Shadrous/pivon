@@ -1737,8 +1737,7 @@ mod tests {
 
     #[test]
     fn live_policy_rejects_remote_inference_after_revocation() {
-        let previous_policy = ToolExecutionPolicy::current().internet_enabled();
-        ToolExecutionPolicy::set_current_internet_enabled(false);
+        let _internet = crate::internet_test::internet_blocking(false);
 
         let config = PivonConfig {
             server_host: "inference.example.com".to_string(),
@@ -1749,7 +1748,5 @@ mod tests {
             .validate_offline_endpoints()
             .expect_err("revoked live policy must reject remote inference");
         assert!(error.to_string().contains("loopback"));
-
-        ToolExecutionPolicy::set_current_internet_enabled(previous_policy);
     }
 }

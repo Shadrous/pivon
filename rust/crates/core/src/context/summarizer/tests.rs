@@ -328,8 +328,7 @@ async fn manager_summary_rejects_remote_inference_when_offline() {
         .lock()
         .await;
     crate::ProcessRegistry::global().mark_ready_for_test().await;
-    let previous_policy = pivon_tools::ToolExecutionPolicy::current().internet_enabled();
-    pivon_tools::ToolExecutionPolicy::set_current_internet_enabled(true);
+    let _internet = crate::internet_test::internet(true).await;
 
     let store = MetadataStore::open_in_memory().unwrap();
     let (session_id, messages) = session_fixture(&store);
@@ -359,7 +358,6 @@ async fn manager_summary_rejects_remote_inference_when_offline() {
         .failure_reason
         .as_deref()
         .is_some_and(|reason| reason.contains("offline")));
-    pivon_tools::ToolExecutionPolicy::set_current_internet_enabled(previous_policy);
 }
 
 #[tokio::test]
@@ -369,8 +367,7 @@ async fn summary_remote_request_stops_when_policy_revoked_during_headers() {
         .lock()
         .await;
     crate::ProcessRegistry::global().mark_ready_for_test().await;
-    let previous_policy = pivon_tools::ToolExecutionPolicy::current().internet_enabled();
-    pivon_tools::ToolExecutionPolicy::set_current_internet_enabled(true);
+    let _internet = crate::internet_test::internet(true).await;
     let store = MetadataStore::open_in_memory().unwrap();
     let (session_id, messages) = session_fixture(&store);
     let (port, accepted, release, server) = response_server("late", true).await;
@@ -414,7 +411,6 @@ async fn summary_remote_request_stops_when_policy_revoked_during_headers() {
         .failure_reason
         .as_deref()
         .is_some_and(|reason| reason.contains("internet access")));
-    pivon_tools::ToolExecutionPolicy::set_current_internet_enabled(previous_policy);
 }
 
 #[tokio::test]
@@ -424,8 +420,7 @@ async fn summary_remote_request_stops_when_policy_revoked_during_body() {
         .lock()
         .await;
     crate::ProcessRegistry::global().mark_ready_for_test().await;
-    let previous_policy = pivon_tools::ToolExecutionPolicy::current().internet_enabled();
-    pivon_tools::ToolExecutionPolicy::set_current_internet_enabled(true);
+    let _internet = crate::internet_test::internet(true).await;
     let store = MetadataStore::open_in_memory().unwrap();
     let (session_id, messages) = session_fixture(&store);
     let (port, accepted, release, server) = body_wait_response_server("late").await;
@@ -469,7 +464,6 @@ async fn summary_remote_request_stops_when_policy_revoked_during_body() {
         .failure_reason
         .as_deref()
         .is_some_and(|reason| reason.contains("internet access")));
-    pivon_tools::ToolExecutionPolicy::set_current_internet_enabled(previous_policy);
 }
 
 #[tokio::test]

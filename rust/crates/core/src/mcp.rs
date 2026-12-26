@@ -240,8 +240,7 @@ mod tests {
 
     #[tokio::test]
     async fn live_policy_revocation_blocks_user_mcp_startup_even_when_config_online() {
-        let prev = ToolExecutionPolicy::current().internet_enabled();
-        ToolExecutionPolicy::set_current_internet_enabled(false);
+        let _internet = crate::internet_test::internet(false).await;
 
         let dir = std::env::temp_dir().join(format!(
             "pivon-mcp-live-policy-{}",
@@ -262,7 +261,6 @@ mod tests {
         .unwrap();
 
         let result = mcp_tools_from(&config, &path, &config.resolve_project_folder(), &[]).await;
-        ToolExecutionPolicy::set_current_internet_enabled(prev);
         let _ = std::fs::remove_dir_all(&dir);
         let error = match result {
             Ok(_) => panic!("revoked live policy must block user MCP startup"),

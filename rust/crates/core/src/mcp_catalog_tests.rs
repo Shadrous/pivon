@@ -1,5 +1,4 @@
 use super::*;
-use pivon_tools::ToolExecutionPolicy;
 use std::sync::OnceLock;
 use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
@@ -53,8 +52,7 @@ async fn install_enable_disable_uninstall_via_dev_dir_works_offline() {
         .lock()
         .await;
     let prev_dev_dir = std::env::var_os("PIVON_MCP_DEV_DIR");
-    let prev_internet = ToolExecutionPolicy::current().internet_enabled();
-    ToolExecutionPolicy::set_current_internet_enabled(false);
+    let _internet = crate::internet_test::internet(false).await;
 
     let (config, dir) = temp_config(false);
     let dev_dir = dir.join("dev-bin");
@@ -95,7 +93,6 @@ async fn install_enable_disable_uninstall_via_dev_dir_works_offline() {
         Some(val) => std::env::set_var("PIVON_MCP_DEV_DIR", val),
         None => std::env::remove_var("PIVON_MCP_DEV_DIR"),
     }
-    ToolExecutionPolicy::set_current_internet_enabled(prev_internet);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -106,8 +103,7 @@ async fn install_without_dev_binary_fails_closed_offline() {
         .lock()
         .await;
     let prev_dev_dir = std::env::var_os("PIVON_MCP_DEV_DIR");
-    let prev_internet = ToolExecutionPolicy::current().internet_enabled();
-    ToolExecutionPolicy::set_current_internet_enabled(false);
+    let _internet = crate::internet_test::internet(false).await;
 
     let (config, dir) = temp_config(false);
     let empty_dev_dir = dir.join("empty-dev");
@@ -123,7 +119,6 @@ async fn install_without_dev_binary_fails_closed_offline() {
         Some(val) => std::env::set_var("PIVON_MCP_DEV_DIR", val),
         None => std::env::remove_var("PIVON_MCP_DEV_DIR"),
     }
-    ToolExecutionPolicy::set_current_internet_enabled(prev_internet);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

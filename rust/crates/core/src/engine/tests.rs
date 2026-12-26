@@ -3156,6 +3156,7 @@ async fn denied_file_shell_and_mcp_mutations_never_reach_dispatch() {
 
 #[tokio::test]
 async fn approved_file_and_shell_mutations_execute_requested_effects() {
+    let _internet = crate::internet_test::internet(true).await;
     ProcessRegistry::global().mark_ready_for_test().await;
     let root = std::env::temp_dir().join(format!(
         "pivon-approved-effects-{}-{}",
@@ -3248,11 +3249,11 @@ async fn approved_file_and_shell_mutations_execute_requested_effects() {
                 .unwrap()
                 .is_some()
         );
-        assert!(tool_outputs
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|(_, success)| *success));
+        let outputs = tool_outputs.lock().unwrap().clone();
+        assert!(
+            outputs.iter().all(|(_, success)| *success),
+            "{tool_name}: {outputs:?}"
+        );
         if tool_name == "write_file" {
             assert_eq!(
                 std::fs::read_to_string(result_path).unwrap(),
